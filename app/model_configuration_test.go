@@ -1,6 +1,7 @@
 package app
 
 import (
+	"compress/gzip"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -14,7 +15,88 @@ import (
 	"time"
 
 	"github.com/levmv/skot/agent"
+	"github.com/levmv/skot/internal/modelconfig"
 )
+
+func TestConfiguredOpenAIGatewayReplaysEncryptedReasoningAfterToolCall(t *testing.T) {
+	const uri = "openai/gpt-6.2-sol"
+	type inputItem struct {
+		Type      string `json:"type"`
+		Role      string `json:"role"`
+		Content   string `json:"content"`
+		Encrypted string `json:"encrypted_content"`
+		Output    string `json:"output"`
+	}
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" || r.Header.Get("Content-Encoding") != "gzip" {
+			t.Errorf("gateway got %s with Content-Encoding %q", r.URL, r.Header.Get("Content-Encoding"))
+		}
+		reader, err := gzip.NewReader(r.Body)
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "expected gzip", http.StatusBadRequest)
+			return
+		}
+		defer reader.Close()
+		var body struct {
+			Instructions   *string  `json:"instructions"`
+			Include        []string `json:"include"`
+			PromptCacheKey string   `json:"prompt_cache_key"`
+			Reasoning      struct {
+				Summary string `json:"summary"`
+			} `json:"reasoning"`
+			Input []inputItem `json:"input"`
+		}
+		if err := json.UnmarshalRead(reader, &body); err != nil || len(body.Input) == 0 {
+			t.Errorf("decode gateway input: %v", err)
+			http.Error(w, "expected input", http.StatusBadRequest)
+			return
+		}
+		if body.Instructions != nil || body.Input[0].Role != "developer" || !strings.HasPrefix(body.Input[0].Content, "Read the fixture.") ||
+			!slices.Contains(body.Include, "reasoning.encrypted_content") || body.Reasoning.Summary != "auto" ||
+			body.PromptCacheKey == "" || body.PromptCacheKey != r.Header.Get("X-Session-ID") {
+			t.Errorf("missing catalog settings in gateway request: %+v", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		output := `[{"type":"reasoning","id":"rs-1","encrypted_content":"opaque","summary":[]},{"type":"function_call","id":"fc-1","call_id":"call-1","name":"read","arguments":"{\"path\":\"fixture.txt\"}","status":"completed"}]`
+		if last := body.Input[len(body.Input)-1]; last.Type == "function_call_output" {
+			replayed := slices.ContainsFunc(body.Input, func(item inputItem) bool {
+				return item.Type == "reasoning" && item.Encrypted == "opaque"
+			})
+			if !replayed || !strings.Contains(last.Output, "fixture contents") {
+				t.Errorf("tool continuation lost reasoning or file contents: %+v", body.Input)
+			}
+			output = `[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]`
+		}
+		fmt.Fprintf(w, `data: {"type":"response.completed","response":{"status":"completed","output":%s}}`+"\n\n", output)
+	}))
+	server.Start()
+	home, root := t.TempDir(), t.TempDir()
+	settings := fmt.Sprintf(`{"providers":{"openai":{"base_url":%q,"request_encoding":"gzip","auth":"none"}}}`, server.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(home, "models.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "fixture.txt"), []byte("fixture contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	application, err := Open(t.Context(), Config{
+		Home: home, Root: root, ModelURI: uri, ModelExplicit: true,
+		SystemPrompt: "Read the fixture.", ToolSet: ToolSetReadOnly, ToolSetExplicit: true, RetryBudget: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer application.Close()
+	result, err := application.Run(t.Context(), "Read fixture.txt", nil)
+	if err != nil || result.Answer != "done" {
+		t.Fatalf("gateway run: %+v, %v", result, err)
+	}
+	saved, err := application.State(t.Context())
+	catalog, _ := modelconfig.CatalogSpec(uri)
+	if err != nil || saved.Configured == nil || saved.Configured.RuntimePolicy.ContextWindow != catalog.ContextWindow || saved.Configured.RuntimePolicy.ContextWindowEstimated {
+		t.Fatalf("gateway context window: %+v, %v", saved.Configured, err)
+	}
+}
 
 func TestConfiguredModelsSurviveSelectionAndSessionChanges(t *testing.T) {
 	const upper = "router/Vendor/Model:fast"

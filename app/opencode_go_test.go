@@ -1,19 +1,18 @@
 package app
 
 import (
-	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/levmv/skot/internal/modelconfig"
 	"github.com/levmv/skot/model"
+	"github.com/levmv/skot/provider"
 )
 
 type appRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -39,7 +38,7 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 	}{
 		{
 			name: "chat completions all-turn replay", uri: "opencode-go/deepseek-flash", effort: "low",
-			path: "/inference/go/openai/v1/chat/completions", protocol: modelconfig.ChatCompletions,
+			path: "/chat/completions", protocol: modelconfig.ChatCompletions,
 			baseURL:             "https://opencode.ai/inference/go/openai/v1",
 			request:             openCodeGoReplayRequest(),
 			wantReplayReasoning: "tool reasoningplain reasoning",
@@ -59,7 +58,7 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 		},
 		{
 			name: "chat completions default thinking replay", uri: "opencode-go/mimo-v2.6-pro",
-			path: "/inference/go/openai/v1/chat/completions", protocol: modelconfig.ChatCompletions,
+			path: "/chat/completions", protocol: modelconfig.ChatCompletions,
 			baseURL:             "https://opencode.ai/inference/go/openai/v1",
 			request:             openCodeGoReplayRequest(),
 			wantReplayReasoning: "tool reasoningplain reasoning",
@@ -79,7 +78,7 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 		},
 		{
 			name: "chat completions current-turn replay", uri: "opencode-go/kimi-k3", effort: "max",
-			path: "/inference/go/openai/v1/chat/completions", protocol: modelconfig.ChatCompletions,
+			path: "/chat/completions", protocol: modelconfig.ChatCompletions,
 			baseURL:     "https://opencode.ai/inference/go/openai/v1",
 			request:     openCodeGoReplayRequest(),
 			checkReplay: true,
@@ -95,7 +94,7 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 		},
 		{
 			name: "responses reasoning controls", uri: "opencode-go/gpt-5.6-luna", effort: "high",
-			path: "/inference/go/openai/v1/responses", protocol: modelconfig.Responses,
+			path: "/responses", protocol: modelconfig.Responses,
 			baseURL: "https://opencode.ai/inference/go/openai/v1",
 			request: model.Request{Items: []model.Item{{Kind: model.ItemUserText, Text: "reply ok"}}},
 			writeBody: func(writer io.Writer) {
@@ -124,7 +123,7 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 		},
 		{
 			name: "anthropic messages", uri: "opencode-go/minimax-m3",
-			path: "/inference/go/anthropic/v1/messages", protocol: modelconfig.AnthropicMessages,
+			path: "/messages", protocol: modelconfig.AnthropicMessages,
 			baseURL: "https://opencode.ai/inference/go/anthropic/v1",
 			request: model.Request{
 				Instructions: "be brief", Items: []model.Item{{Kind: model.ItemUserText, Text: "reply ok"}},
@@ -152,10 +151,8 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			test.request.SessionID = "session_opencode_test"
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				if request.URL.Path != test.path {
-					t.Errorf("server path = %q", request.URL.Path)
-				}
+			serve := func(t *testing.T, writer http.ResponseWriter, request *http.Request) {
+				t.Helper()
 				if got := request.Header.Get("X-Session-ID"); got != test.request.SessionID {
 					t.Errorf("session header = %q, want %q", got, test.request.SessionID)
 				}
@@ -203,26 +200,7 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 				}
 				writer.Header().Set("Content-Type", "text/event-stream")
 				test.writeBody(writer)
-			}))
-			defer server.Close()
-
-			target, err := url.Parse(server.URL)
-			if err != nil {
-				t.Fatal(err)
 			}
-			transport := server.Client().Transport
-			client := &http.Client{Transport: appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
-				if request.URL.Scheme != "https" || request.URL.Host != "opencode.ai" || request.URL.Path != test.path {
-					t.Errorf("provider request URL = %s", request.URL)
-				}
-				clone := request.Clone(request.Context())
-				requestURL := *request.URL
-				requestURL.Scheme = target.Scheme
-				requestURL.Host = target.Host
-				clone.URL = &requestURL
-				clone.Host = target.Host
-				return transport.RoundTrip(clone)
-			})}
 
 			route, err := modelconfig.Resolve(test.uri, test.effort, modelconfig.Overrides{}, modelconfig.Enrichment{})
 			if err != nil {
@@ -232,23 +210,35 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 				route.BaseURL != test.baseURL {
 				t.Fatalf("route = %#v", route)
 			}
-			backend, _, err := modelconfig.BuildBackend(route, nil, modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true, HTTPClient: client})
-			if err != nil {
-				t.Fatal(err)
-			}
-			info, err := modelconfig.Info(route)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if endpoint := info.Endpoint; endpoint != test.baseURL {
-				t.Fatalf("backend endpoint = %q", endpoint)
-			}
-			response, err := backend.Complete(context.Background(), test.request, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(response.Items) != 1 || response.Items[0].Kind != model.ItemAssistantText || response.Items[0].Text != "ok" {
-				t.Fatalf("response = %#v", response)
+			const gateway = "https://gateway.example/go/v1"
+			for _, endpoint := range []struct{ name, override, wantURL string }{
+				{"direct", "", test.baseURL},
+				{"gateway", gateway, gateway},
+			} {
+				t.Run(endpoint.name, func(t *testing.T) {
+					server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if got := "https://" + r.Host + r.URL.Path; r.TLS == nil || got != endpoint.wantURL+test.path {
+							t.Errorf("request to %s, want %s", got, endpoint.wantURL+test.path)
+						}
+						serve(t, w, r)
+					}))
+					selected, err := provider.Open(t.Context(), provider.Config{
+						URI: test.uri, ReasoningEffort: test.effort, BaseURL: endpoint.override, HTTPClient: server.Client(),
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if selected.Info.Endpoint != endpoint.wantURL || selected.Info.ContextWindow != route.ContextWindow {
+						t.Fatalf("model info = %+v", selected.Info)
+					}
+					response, err := selected.Backend.Complete(t.Context(), test.request, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(response.Items) != 1 || response.Items[0].Kind != model.ItemAssistantText || response.Items[0].Text != "ok" {
+						t.Fatalf("response = %#v", response)
+					}
+				})
 			}
 		})
 	}

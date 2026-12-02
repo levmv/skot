@@ -68,10 +68,8 @@ func New(config Config) (*Connection, error) {
 	default:
 		return nil, model.MarkInvalidRequest(fmt.Errorf("unsupported response profile %q", config.ResponseProfile))
 	}
-	switch config.RequestEncoding {
-	case "", RequestEncodingGzip, RequestEncodingZstd:
-	default:
-		return nil, model.MarkInvalidRequest(fmt.Errorf("unsupported request encoding %q", config.RequestEncoding))
+	if err := config.RequestEncoding.Validate(); err != nil {
+		return nil, model.MarkInvalidRequest(err)
 	}
 	endpoint, err := url.Parse(config.Endpoint)
 	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {

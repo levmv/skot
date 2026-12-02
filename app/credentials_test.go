@@ -198,8 +198,8 @@ func TestModelInfoUsesAutomaticContextUnlessOverridden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := custom.ContextWindow; got != modelconfig.FallbackContextWindow {
-		t.Fatalf("custom endpoint fallback window = %d", got)
+	if custom.ContextWindow != automatic.ContextWindow || custom.ContextWindowEstimated {
+		t.Fatalf("gateway context window = %d, estimated = %t", custom.ContextWindow, custom.ContextWindowEstimated)
 	}
 }
 

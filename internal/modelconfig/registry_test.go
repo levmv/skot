@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/levmv/skot/internal/state"
+	"github.com/levmv/skot/model/transport"
 )
 
 func TestRegistryOverlaysOnlySpecifiedFields(t *testing.T) {
@@ -54,6 +55,7 @@ func TestRegistryRequiresUsableProviderDefinitions(t *testing.T) {
 		{"missing endpoint", map[string]state.ProviderConfig{"router": {API: new("chat_completions")}}},
 		{"missing protocol", map[string]state.ProviderConfig{"router": {BaseURL: new("https://router.example/v1")}}},
 		{"invalid context", map[string]state.ProviderConfig{"openai": {Models: map[string]state.ModelConfig{"test": {ContextWindow: new(0)}}}}},
+		{"unknown request encoding", map[string]state.ProviderConfig{"openai": {RequestEncoding: new("br")}}},
 		{"tool service name", map[string]state.ProviderConfig{"keenable": {BaseURL: new("https://router.example/v1"), API: new("responses")}}},
 		{"OAuth endpoint", map[string]state.ProviderConfig{"openai-codex": {BaseURL: new("https://router.example/v1")}}},
 	} {
@@ -129,6 +131,42 @@ func TestProtocolEndpointsRespectAPIAndBaseURLOverrides(t *testing.T) {
 	}
 }
 
+func TestRequestEncodingFollowsConfiguredEndpoint(t *testing.T) {
+	const gateway = "https://gateway.example/v1"
+	const other = "https://other.example/v1"
+	for _, test := range []struct {
+		name      string
+		patch     state.ProviderConfig
+		overrides Overrides
+		want      transport.RequestEncoding
+	}{
+		{name: "configured gateway", want: transport.RequestEncodingGzip},
+		{name: "same invocation URL", overrides: Overrides{BaseURL: gateway + "/"}, want: transport.RequestEncodingGzip},
+		{name: "different invocation URL", overrides: Overrides{BaseURL: other}},
+		{name: "different configured URL", patch: state.ProviderConfig{BaseURL: new(other)}},
+		{name: "disable compression", patch: state.ProviderConfig{RequestEncoding: new("")}},
+		{name: "explicit compression at new URL", overrides: Overrides{BaseURL: other, RequestEncoding: transport.RequestEncodingZstd}, want: transport.RequestEncodingZstd},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry, err := NewRegistry(
+				map[string]state.ProviderConfig{"openai": {BaseURL: new(gateway), RequestEncoding: new("gzip")}},
+				map[string]state.ProviderConfig{"openai": test.patch},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.overrides.Registry = registry
+			route, err := Resolve("openai/gpt-6.2-sol", "", test.overrides, Enrichment{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if route.RequestEncoding != test.want {
+				t.Errorf("Content-Encoding at %s = %q, want %q", route.BaseURL, route.RequestEncoding, test.want)
+			}
+		})
+	}
+}
+
 func TestResponsesDeveloperInstructionsAreScopedToOpenAIRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -139,7 +177,8 @@ func TestResponsesDeveloperInstructionsAreScopedToOpenAIRoutes(t *testing.T) {
 		{name: "native openai gpt-6.2", uri: "openai/gpt-6.2-sol", want: true},
 		{name: "undeclared openai responses", uri: "openai/gpt-6.3", overrides: Overrides{API: Responses}, want: true},
 		{name: "openai-codex", uri: "openai-codex/gpt-6.2-sol", want: true},
-		{name: "custom endpoint clears OpenAI trait", uri: "openai/gpt-6.2-sol", overrides: Overrides{BaseURL: "https://gateway.example/v1"}, want: false},
+		{name: "OpenAI catalog model through a gateway", uri: "openai/gpt-6.2-sol", overrides: Overrides{BaseURL: "https://gateway.example/v1"}, want: true},
+		{name: "undeclared model at a custom endpoint", uri: "openai/custom", overrides: Overrides{API: Responses, BaseURL: "https://gateway.example/v1"}, want: false},
 		{name: "ollama responses keeps top-level instructions", uri: "ollama/qwen3.5", overrides: Overrides{API: Responses}, want: false},
 		{name: "opencode-go non-OpenAI responses", uri: "opencode-go/grok-4.7", want: false},
 	} {

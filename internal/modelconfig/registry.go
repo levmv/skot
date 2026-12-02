@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/levmv/skot/internal/state"
+	"github.com/levmv/skot/model/transport"
 )
 
 // Registry owns immutable user overlays. A nil registry uses the built-ins.
@@ -31,7 +32,13 @@ func NewRegistry(layers ...map[string]state.ProviderConfig) (*Registry, error) {
 			}
 			base := registry.providers[name]
 			if patch.BaseURL != nil {
+				if previous, _ := registry.Provider(name); !previous.usesBaseURL(*patch.BaseURL) {
+					base.RequestEncoding = nil
+				}
 				base.BaseURL = copyConfigValue(patch.BaseURL)
+			}
+			if patch.RequestEncoding != nil {
+				base.RequestEncoding = copyConfigValue(patch.RequestEncoding)
 			}
 			if patch.API != nil {
 				base.API = copyConfigValue(patch.API)
@@ -81,12 +88,15 @@ func NewRegistry(layers ...map[string]state.ProviderConfig) (*Registry, error) {
 		if definition.Auth != nil && *definition.Auth != "none" && *definition.Auth != "api_key" {
 			return nil, fmt.Errorf("provider %q auth must be api_key or none", name)
 		}
-		if name == "openai-codex" && (definition.BaseURL != nil || definition.API != nil || definition.APIKeyEnv != nil || definition.Auth != nil) {
+		if name == "openai-codex" && (definition.BaseURL != nil || definition.RequestEncoding != nil || definition.API != nil || definition.APIKeyEnv != nil || definition.Auth != nil) {
 			return nil, fmt.Errorf("openai-codex uses its fixed OAuth connection; only model metadata may be configured")
 		}
 		spec, err := registry.Provider(name)
 		if err != nil {
 			return nil, err
+		}
+		if err := spec.RequestEncoding.Validate(); err != nil {
+			return nil, fmt.Errorf("provider %q request_encoding: %w", name, err)
 		}
 		if spec.BaseURL == "" || !KnownAPI(spec.DefaultAPI) {
 			return nil, fmt.Errorf("provider %q requires base_url and api", name)
@@ -183,13 +193,16 @@ func (registry *Registry) Provider(name string) (ProviderSpec, error) {
 	}
 	if definition.BaseURL != nil {
 		baseURL := strings.TrimRight(strings.TrimSpace(*definition.BaseURL), "/")
-		if baseURL != strings.TrimRight(spec.BaseURL, "/") || len(spec.APIBaseURLs) != 0 {
+		if !spec.usesBaseURL(baseURL) {
 			spec.CustomEndpoint = true
 			spec.Header = nil
 			spec.RequestEncoding = ""
 		}
 		spec.BaseURL = baseURL
 		spec.APIBaseURLs = nil
+	}
+	if definition.RequestEncoding != nil {
+		spec.RequestEncoding = transport.RequestEncoding(*definition.RequestEncoding)
 	}
 	if definition.API != nil {
 		spec.DefaultAPI = API(strings.ToLower(strings.TrimSpace(*definition.API)))

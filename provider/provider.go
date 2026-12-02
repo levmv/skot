@@ -25,9 +25,14 @@ type Config struct {
 	ReasoningEffort string
 	// API overrides the route's protocol: chat_completions, responses,
 	// anthropic_messages, or gemini. Usually the catalog supplies it.
-	API           string
+	API string
+	// BaseURL overrides the provider endpoint. Catalog models keep their
+	// settings when the selected API matches the catalog protocol.
 	BaseURL       string
 	ContextWindow int
+	// RequestEncoding sets request compression for the selected endpoint. Empty
+	// uses that endpoint's configuration. See [transport.RequestEncoding].
+	RequestEncoding transport.RequestEncoding
 	// APIKey takes precedence over environment and stored keys. For ChatGPT
 	// subscriptions, supply Credentials containing an OAuth login instead.
 	APIKey string
@@ -74,6 +79,7 @@ func Open(ctx context.Context, config Config) (*Model, error) {
 	}
 	route, err := modelconfig.Activate(ctx, config.URI, config.ReasoningEffort, modelconfig.Overrides{
 		Registry: registry, API: api, BaseURL: config.BaseURL, ContextWindow: config.ContextWindow,
+		RequestEncoding: config.RequestEncoding,
 	}, nil, lookup)
 	if err != nil {
 		return nil, model.MarkInvalidRequest(err)

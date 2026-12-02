@@ -44,10 +44,11 @@ type Spec struct {
 }
 
 type Overrides struct {
-	Registry      *Registry
-	BaseURL       string
-	API           API
-	ContextWindow int
+	Registry        *Registry
+	BaseURL         string
+	API             API
+	ContextWindow   int
+	RequestEncoding transport.RequestEncoding
 }
 
 // WithSelection adds metadata carried by one model selection. Process-wide
@@ -112,7 +113,7 @@ type Route struct {
 	MaxOutputTokens        int
 	DropMismatchedThinking bool
 	ReasoningEffort        string
-	ReasoningEfforts       []string // Menu choices; unverified routes may accept other values.
+	ReasoningEfforts       []string // Choices shown in the model menu.
 	ChatTraits             chatcompletions.RouteTraits
 	ResponsesTraits        responsemodel.RouteTraits
 	Compatibility          Compatibility
@@ -458,8 +459,12 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 	if err != nil {
 		return Route{}, err
 	}
-	if provider == "openai-codex" && (strings.TrimSpace(overrides.BaseURL) != "" || (overrides.API != "" && overrides.API != Responses)) {
-		return Route{}, fmt.Errorf("openai-codex uses the ChatGPT Codex endpoint and Responses API; remove -base-url and any other -model-api override")
+	overrideURL := strings.TrimSpace(overrides.BaseURL)
+	if provider == "openai-codex" && (overrideURL != "" || overrides.RequestEncoding != "" || (overrides.API != "" && overrides.API != Responses)) {
+		return Route{}, fmt.Errorf("openai-codex requires the ChatGPT Codex endpoint, Responses API, and built-in request encoding")
+	}
+	if err := overrides.RequestEncoding.Validate(); err != nil {
+		return Route{}, err
 	}
 	if overrides.ContextWindow < 0 {
 		return Route{}, fmt.Errorf("model context window cannot be negative")
@@ -472,7 +477,7 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 	declaration, _ := overrides.Registry.CatalogSpec(uri)
 	configuredModel, _ := overrides.Registry.modelConfig(uri)
 	defaults := defaultModelSpec(provider)
-	customEndpoint := strings.TrimSpace(overrides.BaseURL) != "" || providerDescription.CustomEndpoint
+	customEndpoint := overrideURL != "" || providerDescription.CustomEndpoint
 	configuredAPI := overrides.Registry.configuredAPI(uri)
 	if providerDescription.RequireDeclaredModel && !nativeDeclared && overrides.API == "" && configuredAPI == "" {
 		return Route{}, &modelapi.APIRequiredError{URI: uri}
@@ -518,14 +523,16 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 	}
 
 	usesReviewedProtocol := nativeDeclared && api == declaredAPI
+	// A gateway for a catalog model inherits its route when it speaks the
+	// catalog protocol. Other models and protocols at a custom URL stay generic.
+	genericEndpoint := customEndpoint && !usesReviewedProtocol
 	reasoningEfforts := defaults.ReasoningEfforts
-	if configuredModel.ReasoningEfforts != nil || (usesReviewedProtocol && !customEndpoint && declaration.ReasoningEfforts != nil) {
+	if configuredModel.ReasoningEfforts != nil || (usesReviewedProtocol && declaration.ReasoningEfforts != nil) {
 		reasoningEfforts = declaration.ReasoningEfforts
 	}
 	var supportedEfforts []string
-	// Menu choices only restrict values on reviewed native routes.
-	if usesReviewedProtocol && !customEndpoint {
-		supportedEfforts = reasoningEfforts
+	if usesReviewedProtocol {
+		supportedEfforts = declaration.ReasoningEfforts
 	}
 	reasoningEfforts = append([]string(nil), reasoningEfforts...)
 	reasoningEffort, err = normalizeReasoningEffortForRoute(uri, reasoningEffort, supportedEfforts)
@@ -541,6 +548,11 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 	if usesReviewedProtocol && declaration.ResponsesTraits != nil {
 		responsesTraits = *declaration.ResponsesTraits
 	}
+	if genericEndpoint {
+		traits.PromptCacheKey = false
+		traits.ReasoningReplay = ""
+		responsesTraits = responsemodel.RouteTraits{}
+	}
 	baseURL := providerDescription.APIBaseURLs[api]
 	if baseURL == "" {
 		baseURL = providerDescription.BaseURL
@@ -548,33 +560,31 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	header := providerDescription.Header.Clone()
 	requestEncoding := providerDescription.RequestEncoding
-	if customEndpoint {
-		if strings.TrimSpace(overrides.BaseURL) != "" {
-			baseURL = strings.TrimRight(strings.TrimSpace(overrides.BaseURL), "/")
+	if overrideURL != "" {
+		if endpoint := strings.TrimRight(overrideURL, "/"); endpoint != baseURL {
+			baseURL = endpoint
+			requestEncoding = ""
 		}
-		header = nil
-		requestEncoding = ""
-		compatibility = Unverified
-		// Reviewed model controls and replay are route claims. A custom endpoint
-		// uses the generic Chat Completions and Responses extensions.
-		traits.PromptCacheKey = false
-		traits.ReasoningReplay = ""
-		traits.ReasoningEffort = defaults.ChatTraits.ReasoningEffort
-		responsesTraits = responsemodel.RouteTraits{}
 	}
-	imageInputUnsupported := declaration.ImageInputUnsupported && !customEndpoint
+	if overrides.RequestEncoding != "" {
+		requestEncoding = overrides.RequestEncoding
+	}
+	if customEndpoint {
+		header = nil
+		compatibility = Unverified
+	}
+	imageInputUnsupported := declaration.ImageInputUnsupported && !genericEndpoint
 	if configuredModel.ImageInput != nil {
 		imageInputUnsupported = !*configuredModel.ImageInput
 	}
 	maxOutputTokens := 0
-	if api == AnthropicMessages && !customEndpoint && declaration.API == AnthropicMessages {
+	if usesReviewedProtocol && api == AnthropicMessages {
 		maxOutputTokens = declaration.MaxOutputTokens
 	}
 	if configuredModel.MaxOutputTokens != nil {
 		maxOutputTokens = *configuredModel.MaxOutputTokens
 	}
-	dropMismatchedThinking := api == AnthropicMessages && !customEndpoint &&
-		usesReviewedProtocol && declaration.DropMismatchedThinking
+	dropMismatchedThinking := api == AnthropicMessages && usesReviewedProtocol && declaration.DropMismatchedThinking
 
 	contextWindow, contextEstimated := 0, false
 	switch {
@@ -582,11 +592,9 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 		contextWindow = overrides.ContextWindow
 	case configuredModel.ContextWindow != nil:
 		contextWindow = *configuredModel.ContextWindow
-	case customEndpoint:
-		contextWindow, contextEstimated = FallbackContextWindow, true
-	case declaration.ContextWindow > 0:
+	case !genericEndpoint && declaration.ContextWindow > 0:
 		contextWindow = declaration.ContextWindow
-	case enrichment.ContextWindow > 0:
+	case !customEndpoint && enrichment.ContextWindow > 0:
 		contextWindow = enrichment.ContextWindow
 		contextEstimated = enrichment.ContextWindowEstimated
 	default:
@@ -614,7 +622,7 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 	environment := overrides.Registry.ProviderEnvironment(provider)
 	route.CredentialEnvironment = &environment
 	_, route.CredentialRequired = overrides.Registry.definition(provider)
-	route.CredentialRequired = route.CredentialRequired && strings.TrimSpace(overrides.BaseURL) == ""
+	route.CredentialRequired = route.CredentialRequired && overrideURL == ""
 	route.AuthNone = providerDescription.AuthNone
 	if provider == "openrouter" {
 		route.ResponseProfile = modelapi.ResponseProfileOpenRouter
@@ -655,7 +663,7 @@ func defaultModelSpec(provider string) Spec {
 		ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
 		ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
 	}
-	// These are menu suggestions, not a vocabulary restriction for unknown routes.
+	// The provider validates efforts when the model has no declared list.
 	efforts := []string{DefaultReasoningEffort, "high"}
 	switch provider {
 	case "deepseek":

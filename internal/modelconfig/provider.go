@@ -21,12 +21,17 @@ type ProviderSpec struct {
 	CustomEndpoint       bool
 	DefaultAPI           API
 	RequireDeclaredModel bool
-	// RequestEncoding is set only for endpoints verified to decode it. Codex
-	// decodes gzip and zstd, and its official client sends zstd. DeepSeek,
+	// Enable compression by default only for endpoints verified to decode it.
+	// Codex decodes gzip and zstd, and its official client sends zstd. DeepSeek,
 	// OpenRouter, and OpenCode Go reject a compressed body with an ordinary 400
 	// rather than 415 and do not advertise Accept-Encoding, so there is nothing
 	// to negotiate.
 	RequestEncoding transport.RequestEncoding
+}
+
+// A single base URL also replaces any protocol-specific endpoints.
+func (spec ProviderSpec) usesBaseURL(baseURL string) bool {
+	return len(spec.APIBaseURLs) == 0 && strings.TrimRight(spec.BaseURL, "/") == strings.TrimRight(baseURL, "/")
 }
 
 type API string

@@ -13,11 +13,13 @@ import (
 // ProviderConfig overlays a built-in provider or defines a compatible service.
 // Pointers distinguish omitted fields from explicit overrides.
 type ProviderConfig struct {
-	BaseURL   *string                `json:"base_url,omitzero"`
-	API       *string                `json:"api,omitzero"`
-	APIKeyEnv *string                `json:"api_key_env,omitzero"`
-	Auth      *string                `json:"auth,omitzero"`
-	Models    map[string]ModelConfig `json:"models,omitempty"`
+	BaseURL *string `json:"base_url,omitzero"`
+	// RequestEncoding selects gzip, zstd, or empty for plain JSON at this endpoint.
+	RequestEncoding *string                `json:"request_encoding,omitzero"`
+	API             *string                `json:"api,omitzero"`
+	APIKeyEnv       *string                `json:"api_key_env,omitzero"`
+	Auth            *string                `json:"auth,omitzero"`
+	Models          map[string]ModelConfig `json:"models,omitempty"`
 }
 
 // ModelConfig contains only explicitly configured model metadata.

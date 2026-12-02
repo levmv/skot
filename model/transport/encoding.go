@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 	"sync"
@@ -22,6 +23,16 @@ const (
 	RequestEncodingGzip RequestEncoding = "gzip"
 	RequestEncodingZstd RequestEncoding = "zstd"
 )
+
+// Validate reports whether the encoding can be used for request bodies.
+func (encoding RequestEncoding) Validate() error {
+	switch encoding {
+	case "", RequestEncodingGzip, RequestEncodingZstd:
+		return nil
+	default:
+		return fmt.Errorf("unsupported request encoding %q", encoding)
+	}
+}
 
 // SetZstdConcurrency sets the process-wide limit for simultaneous zstd request
 // compressions across all Connections. The default is min(GOMAXPROCS, 4).

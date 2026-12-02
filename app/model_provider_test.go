@@ -209,7 +209,7 @@ func TestOpenCodeGoKnownAnthropicRouteDoesNotFallBackToChatCompletions(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if custom.MaxOutputTokens != 0 || custom.ContextWindow != modelconfig.FallbackContextWindow || !custom.ContextWindowEstimated {
+	if custom.API != route.API || custom.MaxOutputTokens != route.MaxOutputTokens || custom.ContextWindow != route.ContextWindow || custom.ContextWindowEstimated {
 		t.Fatalf("custom Anthropic route = %#v", custom)
 	}
 }
@@ -240,8 +240,8 @@ func TestAnthropicProviderRoutesThroughNativeMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	if custom.BaseURL != "https://gateway.example/v1" || custom.API != modelconfig.AnthropicMessages ||
-		custom.MaxOutputTokens != 0 || custom.ContextWindow != modelconfig.FallbackContextWindow ||
-		!custom.ContextWindowEstimated {
+		custom.MaxOutputTokens != route.MaxOutputTokens || custom.ContextWindow != route.ContextWindow ||
+		custom.ContextWindowEstimated {
 		t.Fatalf("custom Anthropic route = %#v", custom)
 	}
 }

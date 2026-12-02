@@ -151,28 +151,31 @@ func TestNamedProviderConfigurationIsInstanceScoped(t *testing.T) {
 	}
 }
 
-func TestUnverifiedRoutesPassReasoningEffortToProvider(t *testing.T) {
+func TestReasoningEffortUsesRouteEncoding(t *testing.T) {
 	for _, test := range []struct {
 		name, uri, api, baseURL, effort               string
 		topLevel, nested, outputEffort, thinkingLevel string
+		thinking                                      string
 	}{
 		{name: "unknown model", uri: "openai/future-model", effort: " PROVIDER-LEVEL ", topLevel: "provider-level"},
 		{name: "unreviewed protocol", uri: "deepseek/deepseek-v4-flash", api: "responses", effort: "provider-level", nested: "provider-level"},
 		{name: "compatible Messages", uri: "anthropic/future-model", baseURL: "https://gateway.example/v1", effort: "provider-level", outputEffort: "provider-level"},
 		{name: "Gemini", uri: "google/future-model", effort: "provider-level", thinkingLevel: "provider-level"},
 		{name: "Ollama", uri: "ollama/future-model", effort: "max", topLevel: "max"},
+		{name: "catalog model without declared efforts", uri: "openrouter/free", baseURL: "https://gateway.example/v1", effort: "low", nested: "low"},
 		{name: "custom OpenRouter", uri: "openrouter/vendor/future-model", baseURL: "https://gateway.example/v1", effort: "off", nested: "off"},
-		{name: "custom known model", uri: "deepseek/deepseek-v4-flash", baseURL: "https://gateway.example/v1", effort: "provider-level", topLevel: "provider-level"},
-		{name: "custom literal off", uri: "deepseek/deepseek-v4-flash", baseURL: "https://gateway.example/v1", effort: "off", topLevel: "off"},
-		{name: "custom route without native effort", uri: "opencode-go/longcat-2.5", baseURL: "https://gateway.example/v1", effort: "max", topLevel: "max"},
+		{name: "custom unknown model", uri: "deepseek/custom", baseURL: "https://gateway.example/v1", effort: "provider-level", topLevel: "provider-level"},
+		{name: "catalog model through gateway", uri: "deepseek/deepseek-v4-flash", baseURL: "https://gateway.example/v1", effort: "off", thinking: "disabled"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sent := false
 			client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 				sent = true
 				var wire struct {
-					Effort    string         `json:"reasoning_effort"`
-					Thinking  jsontext.Value `json:"thinking"`
+					Effort   string `json:"reasoning_effort"`
+					Thinking *struct {
+						Type string `json:"type"`
+					} `json:"thinking"`
 					Reasoning struct {
 						Effort string `json:"effort"`
 					} `json:"reasoning"`
@@ -189,8 +192,14 @@ func TestUnverifiedRoutesPassReasoningEffortToProvider(t *testing.T) {
 					t.Fatal(err)
 				}
 				if wire.Effort != test.topLevel || wire.Reasoning.Effort != test.nested || wire.OutputConfig.Effort != test.outputEffort ||
-					wire.GenerationConfig.ThinkingConfig.Level != test.thinkingLevel || len(wire.Thinking) != 0 {
+					wire.GenerationConfig.ThinkingConfig.Level != test.thinkingLevel {
 					t.Fatalf("effort changed or used the wrong encoding: %+v", wire)
+				}
+				if test.thinking == "" && wire.Thinking != nil {
+					t.Fatalf("unexpected thinking: %+v", wire.Thinking)
+				}
+				if test.thinking != "" && (wire.Thinking == nil || wire.Thinking.Type != test.thinking) {
+					t.Fatalf("thinking = %+v, want %q", wire.Thinking, test.thinking)
 				}
 				return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"message":"test rejection"}}`))}, nil
 			})}
@@ -214,6 +223,7 @@ func TestReasoningEffortRejectsKnownUnsupportedValues(t *testing.T) {
 	for _, config := range []provider.Config{
 		{URI: "deepseek/deepseek-v4-flash", ReasoningEffort: "provider-level"},
 		{URI: "opencode-go/longcat-2.5", ReasoningEffort: "high"},
+		{URI: "opencode-go/longcat-2.5", BaseURL: "https://gateway.example/v1", ReasoningEffort: "max"},
 		{URI: "opencode-go/qwen3.8-max", ReasoningEffort: "high"},
 	} {
 		if _, err := provider.Open(t.Context(), config); !errors.Is(err, model.ErrInvalidRequest) || !strings.Contains(err.Error(), "reasoning effort") {

@@ -75,8 +75,8 @@ func TestResolveModelRouteAppliesReviewedFactsAndExplicitOverrides(t *testing.T)
 		t.Fatal(err)
 	}
 	if explicitContext.API != modelconfig.ChatCompletions || explicitContext.ContextWindow != 64_000 || explicitContext.ContextWindowEstimated ||
-		explicitContext.ImageInputUnsupported ||
-		explicitContext.ChatTraits.ReasoningReplay != "" || explicitContext.ProviderStateContract != "" {
+		explicitContext.ImageInputUnsupported != route.ImageInputUnsupported ||
+		explicitContext.ChatTraits != route.ChatTraits || explicitContext.ProviderStateContract != route.ProviderStateContract {
 		t.Fatalf("explicit context route = %#v", explicitContext)
 	}
 	optimistic, err := modelconfig.Resolve("deepseek/future-model", "", modelconfig.Overrides{}, modelconfig.Enrichment{})

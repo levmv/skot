@@ -19,6 +19,9 @@ func TestOpenExposesRawChatConnection(t *testing.T) {
 		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer caller-key" {
 			t.Errorf("route = %s, authorization = %q", r.URL.Path, r.Header.Get("Authorization"))
 		}
+		if r.Header.Get("HTTP-Referer") != "" || r.Header.Get("X-Title") != "" || r.Header.Get("Content-Encoding") != "" {
+			t.Errorf("unexpected gateway headers: %v", r.Header)
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil || string(body) != request {
 			t.Errorf("body = %s, error = %v", body, err)
@@ -27,7 +30,7 @@ func TestOpenExposesRawChatConnection(t *testing.T) {
 		_, _ = io.WriteString(w, reply)
 	}))
 	selected, err := provider.Open(t.Context(), provider.Config{
-		URI: "openrouter/free", BaseURL: server.URL + "/v1", APIKey: "caller-key",
+		URI: "openrouter/free", BaseURL: "https://gateway.example/v1", APIKey: "caller-key",
 		ContextWindow: 128_000, HTTPClient: server.Client(),
 	})
 	if err != nil {

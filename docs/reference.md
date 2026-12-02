@@ -101,7 +101,7 @@ the currently available route list and switch models. You can also enter any
 | OpenCode Go | `OPENCODE_API_KEY` |
 | Ollama | None; defaults to the local OpenAI-compatible endpoint |
 
-`openai-codex/` models use your ChatGPT subscription's Codex allowance;
+`openai-codex/` models use your ChatGPT subscription's Codex allowance at a fixed endpoint.
 `openai/` models use a separately billed API key.
 
 Interactive `/login [provider]` saves credentials in the private store;
@@ -180,12 +180,16 @@ headless runs do not read them.
 
 ### Custom providers and models
 
-Add compatible services to `models.json`; their models appear alongside the
-built-in models in `/model`:
+`models.json` lets you add models to `/model` or override individual catalog
+settings. Use the built-in provider name for a gateway to that provider. Give
+a service with partial API support its own name, even if it accepts the same
+model IDs.
 
 ```json
 {
   "providers": {
+    "openai": {"base_url": "https://gateway.example/v1", "request_encoding": "gzip"},
+    "opencode-go": {"base_url": "https://gateway.example/go/v1"},
     "my-router": {
       "base_url": "https://router.example/v1",
       "api": "chat_completions",
@@ -198,16 +202,25 @@ built-in models in `/model`:
 }
 ```
 
-Select it with `sk -model my-router/vendor/model-a`. The service receives
-`vendor/model-a` as the model ID. Set the named environment variable or save a
-key with `/login my-router`; use `"auth": "none"` for a service without authentication.
+When the model and protocol match the built-in catalog, changing `base_url`
+or using `-base-url` preserves the model's settings, including token limits
+and how it carries reasoning across tool calls. If the catalog has no context
+window for that model and protocol, Skot assumes 131,072 tokens at a custom
+URL unless you set `context_window`. For `opencode-go`, Skot uses one gateway URL
+for all protocols.
 
-A new provider needs `base_url` and `api`; the protocols are listed under `-model-api`.
-Model fields are optional: `name`, `api`, `context_window`, `max_output_tokens`
+A new base URL defaults to uncompressed JSON. Set `request_encoding` to
+`gzip` or `zstd` if the endpoint accepts compressed requests.
+
+A new provider needs `base_url` and `api`. For example,
+`sk -model my-router/vendor/model-a` sends `vendor/model-a` as the model ID.
+If a gateway or service uses a separate key, set `api_key_env` to the name of
+its environment variable. You can also save a key with `/login my-router` or
+use `"auth": "none"` for a service without authentication.
+
+Optional model overrides are `name`, `api`, `context_window`, `max_output_tokens`
 (requested output limit), `image_input`, and `reasoning_efforts` (menu choices).
-An existing provider or model is overridden only in the fields you specify;
-omitted fields keep the built-in defaults. Explicit command-line overrides take
-precedence for that run.
+Command-line overrides take precedence.
 
 ## Sessions and interactive use
 

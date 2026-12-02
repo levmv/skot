@@ -108,8 +108,15 @@ func TestCodexSubscriptionUsesOwnEndpointCredentialAndToolCalls(t *testing.T) {
 		if err := json.UnmarshalRead(decoder, &body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Model != "gpt-6-astra" || body.Instructions == nil || *body.Instructions != "" || body.Store == nil || *body.Store || !body.Stream || len(body.Include) != 1 || body.Include[0] != "reasoning.encrypted_content" || body.PromptCacheKey != "session-1" || len(body.Tools) != 1 || body.Tools[0].Type != "function" || body.Tools[0].Name != "read" || body.Tools[0].Strict || len(body.Input) != 1 {
+		if body.Model != "gpt-6-astra" || body.Instructions == nil || *body.Instructions != "" || body.Store == nil || *body.Store || !body.Stream || len(body.Include) != 1 || body.Include[0] != "reasoning.encrypted_content" || body.PromptCacheKey != "session-1" || len(body.Tools) != 1 || body.Tools[0].Type != "function" || body.Tools[0].Name != "read" || body.Tools[0].Strict || len(body.Input) != 2 {
 			t.Fatalf("invalid Codex request: %+v", body)
+		}
+		var dev struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal(body.Input[0], &dev); err != nil || dev.Role != "developer" || dev.Content != "system guidance" {
+			t.Fatalf("Codex leading instructions = %#v, %v", dev, err)
 		}
 		return codexResponse(200, `data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"checking file"}],"encrypted_content":"ciphertext"}}
 
@@ -127,7 +134,7 @@ data: {"type":"response.completed","response":{"status":"completed","output":[],
 		t.Fatalf("unsupported output limit: %v", err)
 	}
 	result, err := backend.Complete(t.Context(), model.Request{
-		SessionID: "session-1", Items: []model.Item{{Kind: model.ItemUserText, Text: "inspect README"}},
+		SessionID: "session-1", Instructions: "system guidance", Items: []model.Item{{Kind: model.ItemUserText, Text: "inspect README"}},
 		Tools: []model.ToolSpec{{Name: "read", InputSchema: jsontext.Value(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)}},
 	}, nil)
 	if err != nil {

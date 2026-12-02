@@ -126,33 +126,51 @@ var Catalog = []Spec{
 	// input limit (the full context window also includes output tokens).
 	// https://developers.openai.com/api/docs/guides/latest-model
 	{
+		URI: "openai/gpt-6.2-astra", Name: "GPT 6.2 Astra", API: Responses,
+		ContextWindow: 922_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
+	},
+	{
+		URI: "openai/gpt-6.2-sol", Name: "GPT 6.2 Sol", API: Responses,
+		ContextWindow: 922_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
+	},
+	{
 		URI: "openai/gpt-6.1-terra", Name: "GPT 6.1 Terra", API: Responses,
 		ContextWindow: 922_000, ReasoningEfforts: []string{"", "none", "low", "medium", "high", "xhigh", "max"},
-		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, PromptCacheKey: true},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
 	},
 	{
 		URI: "openai/gpt-6.1-sol", Name: "GPT 6.1 Sol", API: Responses,
 		ContextWindow: 922_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
-		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, PromptCacheKey: true},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
 	},
 	{
 		URI: "openai/gpt-6-astra", Name: "GPT 6 Astra", API: Responses,
 		ContextWindow: 922_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
-		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, PromptCacheKey: true},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
 	},
 	{
 		URI: "openai/gpt-6-sol", Name: "GPT 6 Sol", API: Responses,
 		ContextWindow: 922_000, ReasoningEfforts: []string{"", "none", "low", "medium", "high", "xhigh", "max"},
-		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, PromptCacheKey: true},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
 	},
 	{
 		URI: "openai/gpt-6-luna", Name: "GPT 6 Luna", API: Responses,
 		ContextWindow: 922_000, ReasoningEfforts: []string{"", "none", "low", "medium", "high", "xhigh", "max"},
-		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, PromptCacheKey: true},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
 	},
 	// Subscription limits and efforts follow Codex model metadata, including
 	// max_context_window, rather than the public OpenAI API catalog.
 	// https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json
+	{
+		URI: "openai-codex/gpt-6.2-astra", Name: "ChatGPT · GPT 6.2 Astra", API: Responses,
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+	},
+	{
+		URI: "openai-codex/gpt-6.2-sol", Name: "ChatGPT · GPT 6.2 Sol", API: Responses,
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+	},
 	{
 		URI: "openai-codex/gpt-6.1-terra", Name: "ChatGPT · GPT 6.1 Terra", API: Responses,
 		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
@@ -679,10 +697,13 @@ func defaultModelSpec(provider string) Spec {
 		efforts = []string{DefaultReasoningEffort}
 	}
 	responsesTraits := responsemodel.RouteTraits{}
-	if provider == "openai-codex" {
+	switch provider {
+	case "openai":
+		responsesTraits = responsemodel.RouteTraits{DeveloperInstructions: true}
+	case "openai-codex":
 		responsesTraits = responsemodel.RouteTraits{
 			ReasoningSummary:   responsemodel.ReasoningSummaryAuto,
-			EncryptedReasoning: true, PromptCacheKey: true, RequireInstructions: true,
+			EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true, RequireInstructions: true,
 			// ChatGPT plan usage rejects max_output_tokens.
 			// https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
 			OutputLimitUnsupported: true,

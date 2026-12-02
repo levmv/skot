@@ -128,3 +128,29 @@ func TestProtocolEndpointsRespectAPIAndBaseURLOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesDeveloperInstructionsAreScopedToOpenAIRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		uri       string
+		overrides Overrides
+		want      bool
+	}{
+		{name: "native openai gpt-6.2", uri: "openai/gpt-6.2-sol", want: true},
+		{name: "undeclared openai responses", uri: "openai/gpt-6.3", overrides: Overrides{API: Responses}, want: true},
+		{name: "openai-codex", uri: "openai-codex/gpt-6.2-sol", want: true},
+		{name: "custom endpoint clears OpenAI trait", uri: "openai/gpt-6.2-sol", overrides: Overrides{BaseURL: "https://gateway.example/v1"}, want: false},
+		{name: "ollama responses keeps top-level instructions", uri: "ollama/qwen3.5", overrides: Overrides{API: Responses}, want: false},
+		{name: "opencode-go non-OpenAI responses", uri: "opencode-go/grok-4.7", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route, err := Resolve(tc.uri, "", tc.overrides, Enrichment{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if route.ResponsesTraits.DeveloperInstructions != tc.want {
+				t.Fatalf("DeveloperInstructions = %v, want %v", route.ResponsesTraits.DeveloperInstructions, tc.want)
+			}
+		})
+	}
+}

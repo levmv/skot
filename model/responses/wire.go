@@ -46,6 +46,7 @@ type RouteTraits struct {
 	ReasoningSummary       ReasoningSummary
 	EncryptedReasoning     bool
 	PromptCacheKey         bool
+	DeveloperInstructions  bool
 	RequireInstructions    bool
 	OutputLimitUnsupported bool
 }
@@ -213,7 +214,14 @@ func (backend *Backend) buildRequest(request model.Request) (responseRequest, er
 	if request.MaxOutputTokens > 0 && backend.traits.OutputLimitUnsupported {
 		return responseRequest{}, model.ErrOutputLimitUnsupported
 	}
-	input := make([]jsontext.Value, 0, len(request.Items)+1)
+	input := make([]jsontext.Value, 0, len(request.Items)+2)
+	if backend.traits.DeveloperInstructions && request.Instructions != "" {
+		message, err := marshalInputItem(inputMessage{Role: "developer", Content: request.Instructions})
+		if err != nil {
+			return responseRequest{}, err
+		}
+		input = append(input, message)
+	}
 	if request.Summary != "" {
 		message, err := marshalInputItem(inputMessage{Role: "developer", Content: model.ConversationSummaryPrefix + request.Summary})
 		if err != nil {
@@ -326,7 +334,16 @@ func (backend *Backend) buildRequest(request model.Request) (responseRequest, er
 	if backend.traits.PromptCacheKey {
 		wireRequest.PromptCacheKey = request.SessionID
 	}
-	if backend.traits.RequireInstructions || request.Instructions != "" {
+	// OpenAI GPT-6.2+ appends top-level instructions after input and bills them
+	// uncached, so opted-in routes send reusable instructions as a leading
+	// developer message in input. Other Responses servers (such as Ollama) map
+	// top-level instructions to system and may drop developer messages.
+	if backend.traits.DeveloperInstructions {
+		if backend.traits.RequireInstructions {
+			empty := ""
+			wireRequest.Instructions = &empty
+		}
+	} else if backend.traits.RequireInstructions || request.Instructions != "" {
 		wireRequest.Instructions = &request.Instructions
 	}
 	if backend.reasoningEffort != "" || backend.traits.ReasoningSummary != "" {
@@ -463,15 +480,22 @@ func (backend *Backend) parseResponse(response wireResponse) (model.Response, er
 		}
 		switch output.Type {
 		case "reasoning":
-			if strings.TrimSpace(output.ID) == "" || output.EncryptedContent == "" {
-				return model.Response{}, fmt.Errorf("%s response reasoning item %d is missing encrypted state", backend.provider, index)
-			}
 			var summary strings.Builder
 			for _, part := range output.Summary {
 				if part.Type != "summary_text" {
 					return model.Response{}, fmt.Errorf("%s response reasoning item %d has unsupported summary part %q", backend.provider, index, part.Type)
 				}
 				summary.WriteString(part.Text)
+			}
+			hasEncrypted := strings.TrimSpace(output.ID) != "" && output.EncryptedContent != ""
+			if !hasEncrypted {
+				if backend.traits.EncryptedReasoning {
+					return model.Response{}, fmt.Errorf("%s response reasoning item %d is missing encrypted state", backend.provider, index)
+				}
+				if summary.Len() != 0 {
+					items = append(items, model.Item{Kind: model.ItemReasoning, Text: summary.String()})
+				}
+				continue
 			}
 			state, err := json.Marshal(responseReasoningState{
 				ID: output.ID, EncryptedContent: output.EncryptedContent,

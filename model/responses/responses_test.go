@@ -25,7 +25,7 @@ func TestCompleteStreamsAndPreservesEncryptedReasoning(t *testing.T) {
 	messageRaw := jsontext.Value(`{"id":"msg_1","type":"message","status":"completed","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"hello"}]}`)
 	var received struct {
 		Model        string           `json:"model"`
-		Instructions string           `json:"instructions"`
+		Instructions *string          `json:"instructions"`
 		Input        []jsontext.Value `json:"input"`
 		Store        *bool            `json:"store"`
 		Stream       bool             `json:"stream"`
@@ -69,10 +69,10 @@ func TestCompleteStreamsAndPreservesEncryptedReasoning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if received.Model != "test-model" || !received.Stream || received.Store == nil || *received.Store {
+	if received.Model != "test-model" || received.Instructions == nil || *received.Instructions != "be brief" || !received.Stream || received.Store == nil || *received.Store {
 		t.Fatalf("request = %#v", received)
 	}
-	if received.Instructions != "be brief" || len(received.Input) != 1 {
+	if len(received.Input) != 1 {
 		t.Fatalf("request input = %#v", received)
 	}
 	var user struct {
@@ -278,6 +278,17 @@ func TestBuildRequestReplaysOutputItemsAndToolIdentity(t *testing.T) {
 	if request.Reasoning == nil || request.Reasoning.Effort != "high" || request.Reasoning.Summary != ReasoningSummaryAuto {
 		t.Fatalf("reasoning config = %#v", request.Reasoning)
 	}
+	var summary, user inputMessage
+	if err := json.Unmarshal(request.Input[0], &summary); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(request.Input[1], &user); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Role != "developer" || summary.Content != "Conversation summary:\nolder summary" ||
+		user.Role != "user" || user.Content != "inspect" {
+		t.Fatalf("summary/user = %#v / %#v", summary, user)
+	}
 	var reasoning responseReasoningInput
 	if err := json.Unmarshal(request.Input[2], &reasoning); err != nil {
 		t.Fatal(err)
@@ -286,22 +297,12 @@ func TestBuildRequestReplaysOutputItemsAndToolIdentity(t *testing.T) {
 		!reflect.DeepEqual(reasoning.Summary, []responseSummaryPart{{Type: "summary_text", Text: "sanitized summary"}}) {
 		t.Fatalf("replayed reasoning = %#v", reasoning)
 	}
-	var summary, user inputMessage
-	if err := json.Unmarshal(request.Input[0], &summary); err != nil {
+	var assistant inputMessage
+	if err := json.Unmarshal(request.Input[3], &assistant); err != nil {
 		t.Fatal(err)
-	}
-	if err := json.Unmarshal(request.Input[1], &user); err != nil {
-		t.Fatal(err)
-	}
-	if summary.Role != "developer" || summary.Content != "Conversation summary:\nolder summary" || user.Role != "user" || user.Content != "inspect" {
-		t.Fatalf("summary/user = %#v / %#v", summary, user)
 	}
 	var call functionCallItem
 	if err := json.Unmarshal(request.Input[4], &call); err != nil {
-		t.Fatal(err)
-	}
-	var assistant inputMessage
-	if err := json.Unmarshal(request.Input[3], &assistant); err != nil {
 		t.Fatal(err)
 	}
 	var output functionCallOutputItem
@@ -316,6 +317,64 @@ func TestBuildRequestReplaysOutputItemsAndToolIdentity(t *testing.T) {
 	}
 	if len(request.Tools) != 1 || request.Tools[0].Type != "function" || request.Tools[0].Strict || string(request.Tools[0].Parameters) != `{"type":"object"}` {
 		t.Fatalf("tools = %#v", request.Tools)
+	}
+}
+
+func TestBuildRequestPlacesDeveloperInstructionsInInputWhenConfigured(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		requireInstructions bool
+	}{
+		{name: "omit top-level instructions", requireInstructions: false},
+		{name: "empty top-level instructions when required", requireInstructions: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, err := New(Config{
+				Connection: newTestConnection(t, transport.Config{
+					API:        "responses",
+					Provider:   "openai",
+					Endpoint:   "http://example.invalid/v1/responses",
+					Authorizer: transport.BearerToken("unused"),
+					APIModel:   "gpt-6.2-sol",
+				}),
+				Traits: RouteTraits{
+					DeveloperInstructions: true,
+					RequireInstructions:   tc.requireInstructions,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, err := backend.buildRequest(model.Request{
+				Instructions: "system guidance",
+				Summary:      "older summary",
+				Items:        []model.Item{{Kind: model.ItemUserText, Text: "hi"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.requireInstructions {
+				if request.Instructions == nil || *request.Instructions != "" {
+					t.Fatalf("instructions = %#v, want empty string", request.Instructions)
+				}
+			} else if request.Instructions != nil {
+				t.Fatalf("instructions = %q, want nil", *request.Instructions)
+			}
+			if len(request.Input) != 3 {
+				t.Fatalf("input len = %d, want 3", len(request.Input))
+			}
+			var first, second inputMessage
+			if err := json.Unmarshal(request.Input[0], &first); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(request.Input[1], &second); err != nil {
+				t.Fatal(err)
+			}
+			if first.Role != "developer" || first.Content != "system guidance" ||
+				second.Role != "developer" || second.Content != "Conversation summary:\nolder summary" {
+				t.Fatalf("leading items = %#v / %#v", first, second)
+			}
+		})
 	}
 }
 
@@ -494,14 +553,42 @@ func TestCompleteRejectsMismatchedTerminalEventStatus(t *testing.T) {
 	}
 }
 
-func TestParseResponseRequiresEncryptedReasoningState(t *testing.T) {
-	backend := newTestBackend(t, "http://example.invalid/v1")
-	_, err := backend.parseResponse(wireResponse{
+func TestParseResponseRequiresEncryptedReasoningStateWhenRequested(t *testing.T) {
+	backend, err := New(Config{
+		Connection: newTestConnection(t, transport.Config{
+			API: "responses", Provider: "test", APIModel: "test-model", Endpoint: "http://example.invalid/v1/responses",
+			Authorizer: transport.BearerToken("secret"),
+		}),
+		Traits: RouteTraits{ReasoningSummary: ReasoningSummaryAuto, EncryptedReasoning: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = backend.parseResponse(wireResponse{
 		Status: "completed",
 		Output: []jsontext.Value{jsontext.Value(`{"id":"rs_1","type":"reasoning","summary":[]}`)},
 	})
 	if err == nil || !strings.Contains(err.Error(), "missing encrypted state") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestParseResponseAllowsUnencryptedReasoningWithoutEncryptedTrait(t *testing.T) {
+	backend := newTestBackend(t, "http://example.invalid/v1")
+	response, err := backend.parseResponse(wireResponse{
+		Status: "completed",
+		Output: []jsontext.Value{
+			jsontext.Value(`{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}]}`),
+			jsontext.Value(`{"id":"rs_2","type":"reasoning","summary":[]}`),
+			jsontext.Value(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}`),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 2 || response.Items[0].Kind != model.ItemReasoning || response.Items[0].Text != "thinking" ||
+		len(response.Items[0].ProviderData) != 0 || response.Items[1].Kind != model.ItemAssistantText || response.Items[1].Text != "done" {
+		t.Fatalf("response items = %#v", response.Items)
 	}
 }
 

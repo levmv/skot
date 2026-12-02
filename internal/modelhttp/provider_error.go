@@ -177,16 +177,25 @@ func classifyProviderError(status int, code, errorType string) modelapi.Provider
 		switch signal {
 		case "request_too_large", "context_length_exceeded":
 			return modelapi.ProviderErrorRequestTooLarge
-		case "insufficient_quota", "usage_limit_reached":
+		case "insufficient_quota", "usage_limit_reached", "spend_limit_reached", "budget_reached", "billing_error":
 			return modelapi.ProviderErrorQuota
 		case "usage_not_included":
 			return modelapi.ProviderErrorSubscription
-		case "rate_limit_exceeded":
+		case "authentication_error":
+			return modelapi.ProviderErrorAuthentication
+		case "permission_error":
+			return modelapi.ProviderErrorPermission
+		case "rate_limit_exceeded", "rate_limit_error":
 			return modelapi.ProviderErrorRateLimit
+		case "overloaded_error", "server_is_overloaded":
+			return modelapi.ProviderErrorUnavailable
 		}
 	}
-	if code == "invalid_request_error" || errorType == "invalid_request_error" {
-		return modelapi.ProviderErrorRequest
+	for _, signal := range []string{code, errorType} {
+		switch signal {
+		case "invalid_request_error", "model_not_found", "not_found_error", "content_policy_violation":
+			return modelapi.ProviderErrorRequest
+		}
 	}
 	// Anthropic's context-window overflow shares the generic 400
 	// invalid_request_error used by ordinary invalid requests. Treating that pair

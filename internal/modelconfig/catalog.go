@@ -263,18 +263,8 @@ var Catalog = []Spec{
 	{URI: "openrouter/~x-ai/grok-latest", Name: "Grok Latest"},
 	{URI: "openrouter/~moonshotai/kimi-latest", Name: "Kimi Latest"},
 	{URI: "openrouter/~google/gemini-pro-latest", Name: "Gemini Pro Latest"},
-	{
-		URI: "google/gemini-4-argon", Name: "Gemini 4 Argon", API: Gemini,
-		ContextWindow:    1_048_576,
-		ReasoningEfforts: []string{"", "low", "medium", "high"},
-	},
-	{
-		URI: "google/gemini-3.8-flash", Name: "Gemini 3.8 Flash", API: Gemini,
-		ContextWindow:    1_048_576,
-		ReasoningEfforts: []string{"", "low", "medium", "high"},
-	},
 	// Availability, protocols, limits, and efforts:
-	// https://opencode.ai/inference/go/v1/models (2026-11-10).
+	// https://opencode.ai/inference/go/v1/models (2026-12-02).
 	{
 		URI: "opencode-go/gemini-4-argon", Name: "OpenCode Go · Gemini 4 Argon", API: Gemini,
 		ContextWindow:    1_048_576,
@@ -283,6 +273,7 @@ var Catalog = []Spec{
 	{
 		URI: "opencode-go/claude-haiku-5-5", Name: "OpenCode Go · Claude Haiku 5.5", API: AnthropicMessages,
 		ContextWindow: 1_000_000, MaxOutputTokens: 128_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+		DropMismatchedThinking: true,
 	},
 	{
 		URI: "opencode-go/gpt-6-luna", Name: "OpenCode Go · GPT 6 Luna", API: Responses,
@@ -330,15 +321,6 @@ var Catalog = []Spec{
 		},
 	},
 	{
-		URI: "opencode-go/glm-5.2", Name: "OpenCode Go · GLM-5.2", ContextWindow: 1_000_000,
-		ImageInputUnsupported: true,
-		ReasoningEfforts:      []string{"", "high", "max"},
-		ChatTraits: &chatcompletions.RouteTraits{
-			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
-			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
-		},
-	},
-	{
 		URI: "opencode-go/grok-4.7", Name: "OpenCode Go · Grok 4.7", API: Responses,
 		ContextWindow: 500_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh"},
 		ResponsesTraits: &responsemodel.RouteTraits{},
@@ -370,18 +352,8 @@ var Catalog = []Spec{
 			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
 		},
 	},
-	// These routes reason, but do not publish an optional effort vocabulary or
+	// This route reasons, but does not publish an optional effort vocabulary or
 	// a reasoning replay contract for this endpoint.
-	{
-		URI: "opencode-go/kimi-k2.7-code", Name: "OpenCode Go · Kimi K2.7 Code", ContextWindow: 262_144,
-		ReasoningEfforts: []string{""}, ChatTraits: &chatcompletions.RouteTraits{},
-	},
-	{
-		URI: "opencode-go/longcat-2.0", Name: "OpenCode Go · LongCat-2.0", ContextWindow: 1_000_000,
-		ImageInputUnsupported: true,
-		ReasoningEfforts:      []string{""},
-		ChatTraits:            &chatcompletions.RouteTraits{},
-	},
 	{
 		URI: "opencode-go/iceman-contributor-free", Name: "OpenCode Go · Iceman Contributor Free", ContextWindow: 262_144,
 		ImageInputUnsupported: true,
@@ -390,17 +362,14 @@ var Catalog = []Spec{
 	// LongCat recommends retaining reasoning_content across turns in thinking mode.
 	// https://huggingface.co/meituan-longcat/LongCat-2.5#model-usage
 	{
-		URI: "opencode-go/longcat-2.5-free", Name: "OpenCode Go · LongCat 2.5 Free", ContextWindow: 1_000_000,
+		URI: "opencode-go/longcat-2.5", Name: "OpenCode Go · LongCat 2.5", ContextWindow: 1_000_000,
 		ReasoningEfforts: []string{""},
 		ChatTraits:       &chatcompletions.RouteTraits{ReasoningReplay: chatcompletions.ReasoningReplayAllTurns},
 	},
 	{
-		URI: "opencode-go/step-5-preview", Name: "OpenCode Go · Step 5 Preview", ContextWindow: 1_000_000,
-		ReasoningEfforts: []string{"", "low", "medium", "high"},
-		ChatTraits: &chatcompletions.RouteTraits{
-			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
-			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
-		},
+		URI: "opencode-go/step-5", Name: "OpenCode Go · Step 5", ContextWindow: 1_000_000,
+		ReasoningEfforts: []string{""},
+		ChatTraits:       &chatcompletions.RouteTraits{ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn},
 	},
 	// MiMo thinks by default and expects reasoning_content back across turns.
 	// https://mimo.mi.com/docs/en-US/usage-guide/passing-back-reasoning_content
@@ -417,7 +386,7 @@ var Catalog = []Spec{
 	// Beam requires reasoning_content on every prior assistant message.
 	// https://developers.reflection.ai/reasoning#reasoning-in-multi-turn-conversations
 	{
-		URI: "opencode-go/beam-free", Name: "OpenCode Go · Beam Free", ContextWindow: 1_048_576,
+		URI: "opencode-go/beam-contributor", Name: "OpenCode Go · Beam Contributor", ContextWindow: 1_048_576,
 		ImageInputUnsupported: true,
 		ReasoningEfforts:      []string{"", "low", "medium", "high", "xhigh", "max"},
 		ChatTraits: &chatcompletions.RouteTraits{
@@ -426,16 +395,15 @@ var Catalog = []Spec{
 		},
 	},
 	{
-		URI: "opencode-go/hy4", Name: "OpenCode Go · Hy4", ContextWindow: 983_010,
+		URI: "opencode-go/hy4", Name: "OpenCode Go · Hy4", ContextWindow: 983_040,
 		ReasoningEfforts: []string{"", "none", "high"},
 		ChatTraits: &chatcompletions.RouteTraits{
 			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
 		},
 	},
 	{
-		URI: "opencode-go/hy4-preview", Name: "OpenCode Go · Hy4 preview", ContextWindow: 1_024_000,
-		ImageInputUnsupported: true,
-		ReasoningEfforts:      []string{"", "none", "high"},
+		URI: "opencode-go/hy4-flash", Name: "OpenCode Go · Hy4 Flash", ContextWindow: 983_040,
+		ReasoningEfforts: []string{"", "none", "high"},
 		ChatTraits: &chatcompletions.RouteTraits{
 			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
 		},
@@ -462,6 +430,10 @@ var Catalog = []Spec{
 	{
 		URI: "opencode-go/minimax-m3", Name: "OpenCode Go · MiniMax M3", API: AnthropicMessages,
 		ContextWindow: 1_000_000, MaxOutputTokens: 131_072, ReasoningEfforts: []string{""},
+	},
+	{
+		URI: "opencode-go/qwen4-max", Name: "OpenCode Go · Qwen4 Max", API: AnthropicMessages,
+		ContextWindow: 1_000_000, MaxOutputTokens: 262_144, ReasoningEfforts: []string{"", "low", "high", "xhigh"},
 	},
 	{
 		URI: "opencode-go/qwen3.8-max", Name: "OpenCode Go · Qwen3.8 Max", API: AnthropicMessages,

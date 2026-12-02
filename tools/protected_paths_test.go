@@ -200,3 +200,35 @@ func TestProtectedSymlinkProtectsItsTargetUnderEveryName(t *testing.T) {
 		t.Fatalf("unrelated file became unreadable: %v", err)
 	}
 }
+
+func TestProtectedPathCasePolicy(t *testing.T) {
+	alwaysInsensitive := func(string) bool { return true }
+	alwaysSensitive := func(string) bool { return false }
+	mixedMount := func(dir string) bool {
+		return !strings.HasPrefix(dir, "/Volumes/CaseSens")
+	}
+	cases := []struct {
+		name   string
+		denied string
+		path   string
+		policy func(string) bool
+		want   bool
+	}{
+		{name: "exact different case on case-insensitive volume", denied: "/ws/.env", path: "/ws/.ENV", policy: alwaysInsensitive, want: true},
+		{name: "descendant different case on case-insensitive volume", denied: "/ws/private", path: "/ws/PRIVATE/nested/secret.txt", policy: alwaysInsensitive, want: true},
+		{name: "ancestor different case is not protected", denied: "/ws/private/nested", path: "/ws/PRIVATE", policy: alwaysInsensitive, want: false},
+		{name: "sibling with shared prefix", denied: "/ws/private", path: "/ws/PRIVATE2/secret.txt", policy: alwaysInsensitive, want: false},
+		{name: "unicode case fold on case-insensitive volume", denied: "/ws/секрет", path: "/ws/СЕКРЕТ/key", policy: alwaysInsensitive, want: true},
+		{name: "root target against nested deny", denied: "/ws/private", path: "/", policy: alwaysInsensitive, want: false},
+		{name: "sibling case on case-sensitive volume stays distinct", denied: "/Volumes/CaseSens/Project", path: "/Volumes/CaseSens/project", policy: alwaysSensitive, want: false},
+		{name: "mixed mount denies case-variant mount prefix", denied: "/Volumes/CaseSens/Project", path: "/VOLUMES/CASESENS/Project/secret.txt", policy: mixedMount, want: true},
+		{name: "mixed mount keeps case-sensitive child distinct", denied: "/Volumes/CaseSens/Project", path: "/VOLUMES/CASESENS/project/secret.txt", policy: mixedMount, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pathContainsWithCasePolicy(tc.denied, tc.path, tc.policy); got != tc.want {
+				t.Fatalf("pathContainsWithCasePolicy(%q, %q) = %v, want %v", tc.denied, tc.path, got, tc.want)
+			}
+		})
+	}
+}

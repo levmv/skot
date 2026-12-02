@@ -29,6 +29,37 @@ func TestResolvePreservesMissingSuffixBelowSymlink(t *testing.T) {
 	}
 }
 
+func TestResolveEvaluatesSymlinkBeforeDotDot(t *testing.T) {
+	parent := t.TempDir()
+	aDir := filepath.Join(parent, "a")
+	xDir := filepath.Join(parent, "x")
+	xyDir := filepath.Join(xDir, "y")
+	for _, dir := range []string{aDir, xyDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrongTool := filepath.Join(aDir, "tool")
+	rightTool := filepath.Join(xDir, "tool")
+	for _, file := range []string{wrongTool, rightTool} {
+		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(aDir, "link")
+	if err := os.Symlink(xyDir, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	raw := link + string(filepath.Separator) + ".." + string(filepath.Separator) + "tool"
+	want, err := filepath.EvalSymlinks(rightTool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Resolve(raw); got != filepath.Clean(want) {
+		t.Fatalf("Resolve(%q) = %q, want %q", raw, got, filepath.Clean(want))
+	}
+}
+
 func TestResolveLongMissingSuffixPreservesSymlinkBoundary(t *testing.T) {
 	parent := t.TempDir()
 	real := filepath.Join(parent, "real")

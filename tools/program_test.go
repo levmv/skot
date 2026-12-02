@@ -453,6 +453,170 @@ func TestSupervisedForegroundProgramReportsLaunchFailure(t *testing.T) {
 	}
 }
 
+func TestResolveProgramPinsAbsoluteSymlinkToCanonicalTarget(t *testing.T) {
+	root := t.TempDir()
+	binDir := t.TempDir()
+	realProgram := filepath.Join(binDir, "real-tool")
+	otherProgram := filepath.Join(binDir, "other-tool")
+	linkProgram := filepath.Join(binDir, "link-tool")
+	if err := os.WriteFile(realProgram, []byte("#!/bin/sh\nprintf 'real'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherProgram, []byte("#!/bin/sh\nprintf 'other'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realProgram, linkProgram); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	manager, err := NewProcessManager(root, t.TempDir(), t.TempDir(), ScopeMachine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	declaration := normalizedProgramTool(t, ProgramTool{
+		Name: "pinned", Description: "pinned absolute symlink", Command: []string{linkProgram},
+	})
+	resolved, err := manager.ResolveProgramTools([]ProgramTool{declaration})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProgram := canonicalpath.Resolve(realProgram)
+	if resolved[0].Snapshot.Program != wantProgram {
+		t.Fatalf("Snapshot.Program = %q, want %q", resolved[0].Snapshot.Program, wantProgram)
+	}
+	if err := os.Remove(linkProgram); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherProgram, linkProgram); err != nil {
+		t.Fatal(err)
+	}
+	output, err := resolved[0].Tool.Run(context.Background(), `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.Content.Text(), "real") || strings.Contains(output.Content.Text(), "other") {
+		t.Fatalf("repointed symlink changed executed program: %q", output.Content.Text())
+	}
+}
+
+func TestResolveProgramPreservesArgv0ForSymlink(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProgram := canonicalpath.Resolve(executable)
+	for _, scope := range []Scope{ScopeMachine, ScopeWorkspace} {
+		t.Run(string(scope), func(t *testing.T) {
+			root := t.TempDir()
+			venvBin := filepath.Join(root, "venv", "bin")
+			if err := os.MkdirAll(venvBin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			linkProgram := filepath.Join(venvBin, "python")
+			if err := os.Symlink(executable, linkProgram); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			manager, err := NewProcessManager(root, t.TempDir(), t.TempDir(), scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = manager.Close() })
+			if scope == ScopeWorkspace {
+				additions, err := NewAddedDirectoryPolicy(root, []string{filepath.Dir(wantProgram)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				protection, err := NewProtectedPathPolicy(root, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := manager.SetFilesystemPolicyAfter(scope, additions, protection, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declaration := normalizedProgramTool(t, ProgramTool{
+				Name: "venv_python", Description: "symlinked binary needing argv0",
+				Command: []string{linkProgram},
+				Env:     map[string]string{"TEST_PROGRAM_PRINT_ARG0": "1"},
+			})
+			resolved, err := manager.ResolveProgramTools([]ProgramTool{declaration})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resolved[0].Snapshot.Program != wantProgram {
+				t.Fatalf("Snapshot.Program = %q, want %q", resolved[0].Snapshot.Program, wantProgram)
+			}
+			output, err := resolved[0].Tool.Run(context.Background(), `{}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "arg0=" + linkProgram
+			if !strings.Contains(output.Content.Text(), want) {
+				t.Fatalf("output = %q, want %q", output.Content.Text(), want)
+			}
+		})
+	}
+}
+
+func TestResolveProgramEvaluatesSymlinkDirectoryBeforeDotDot(t *testing.T) {
+	parent := t.TempDir()
+	aDir := filepath.Join(parent, "a")
+	xDir := filepath.Join(parent, "x")
+	xyDir := filepath.Join(xDir, "y")
+	for _, dir := range []string{aDir, xyDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrongTool := filepath.Join(aDir, "tool")
+	rightTool := filepath.Join(xDir, "tool")
+	siblingOnly := filepath.Join(aDir, "only-in-a")
+	if err := os.WriteFile(wrongTool, []byte("#!/bin/sh\nprintf 'wrong'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rightTool, []byte("#!/bin/sh\nprintf 'right'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(siblingOnly, []byte("#!/bin/sh\nprintf 'wrong'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(aDir, "link")
+	if err := os.Symlink(xyDir, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	manager, err := NewProcessManager(t.TempDir(), t.TempDir(), t.TempDir(), ScopeMachine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	viaSymlink := link + string(filepath.Separator) + ".." + string(filepath.Separator) + "tool"
+	resolved, err := manager.ResolveProgramTools([]ProgramTool{normalizedProgramTool(t, ProgramTool{
+		Name: "symlink_dotdot", Description: "symlink dir before ..", Command: []string{viaSymlink},
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProgram := canonicalpath.Resolve(rightTool)
+	if resolved[0].Snapshot.Program != wantProgram {
+		t.Fatalf("Snapshot.Program = %q, want %q", resolved[0].Snapshot.Program, wantProgram)
+	}
+	output, err := resolved[0].Tool.Run(context.Background(), `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.Content.Text(), "right") || strings.Contains(output.Content.Text(), "wrong") {
+		t.Fatalf("output = %q, want right", output.Content.Text())
+	}
+
+	missingViaSymlink := link + string(filepath.Separator) + ".." + string(filepath.Separator) + "only-in-a"
+	if _, err := manager.ResolveProgramTools([]ProgramTool{normalizedProgramTool(t, ProgramTool{
+		Name: "missing_dotdot", Description: "missing via symlink dir", Command: []string{missingViaSymlink},
+	})}); err == nil {
+		t.Fatalf("resolved missing target %q by lexically collapsing symlink/..", missingViaSymlink)
+	}
+}
+
 func TestProgramToolValidationRejectsAmbiguousOrUnsafeDeclarations(t *testing.T) {
 	for name, document := range map[string]string{
 		"duplicate":       `{"tools":[{"name":"same","description":"d","command":["true"]},{"name":"same","description":"d","command":["true"]}]}`,

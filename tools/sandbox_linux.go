@@ -23,8 +23,9 @@ import (
 const sandboxChildArg = "__sk_sandbox_process"
 
 const (
-	envSandboxArgv   = "SK_INTERNAL_SANDBOX_ARGV"
-	envSandboxConfig = "SK_INTERNAL_SANDBOX_CONFIG"
+	envSandboxProgram = "SK_INTERNAL_SANDBOX_PROGRAM"
+	envSandboxArgv    = "SK_INTERNAL_SANDBOX_ARGV"
+	envSandboxConfig  = "SK_INTERNAL_SANDBOX_CONFIG"
 )
 
 func runSandboxChildIfRequested() bool {
@@ -58,7 +59,7 @@ func sandboxedBashCommand(command, workdir string, boundary Boundary) (*exec.Cmd
 }
 
 func sandboxedProgramCommand(program string, argv []string, workdir string, boundary Boundary, environment map[string]string) (*exec.Cmd, error) {
-	argv = resolvedProgramArgv(program, argv)
+	argv = programArgv(program, argv)
 	if err := validateScope(boundary.Scope); err != nil {
 		return nil, err
 	}
@@ -75,12 +76,13 @@ func sandboxedProgramCommand(program string, argv []string, workdir string, boun
 	}
 	cmd := exec.Command("/proc/self/exe", sandboxChildArg)
 	cmd.Dir = workdir
-	cmd.Env = sandboxControlEnv(encodedArgv, encodedSandbox, boundary, environment)
+	cmd.Env = sandboxControlEnv(program, encodedArgv, encodedSandbox, boundary, environment)
 	return cmd, nil
 }
 
-func sandboxControlEnv(argv, encodedSandbox []byte, boundary Boundary, environment map[string]string) []string {
+func sandboxControlEnv(program string, argv, encodedSandbox []byte, boundary Boundary, environment map[string]string) []string {
 	return append(mergeToolEnv(sandboxBaseEnv(boundary), environment),
+		envSandboxProgram+"="+program,
 		envSandboxArgv+"="+string(argv),
 		envSandboxConfig+"="+string(encodedSandbox),
 	)
@@ -91,6 +93,10 @@ func runSandboxedProcess() {
 	if err := json.Unmarshal([]byte(os.Getenv(envSandboxArgv)), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
 		fmt.Fprintln(os.Stderr, "filesystem boundary: invalid program arguments")
 		os.Exit(126)
+	}
+	program := os.Getenv(envSandboxProgram)
+	if program == "" {
+		program = argv[0]
 	}
 	var boundary Boundary
 	if err := json.Unmarshal([]byte(os.Getenv(envSandboxConfig)), &boundary); err != nil {
@@ -103,8 +109,8 @@ func runSandboxedProcess() {
 		fmt.Fprintf(os.Stderr, "filesystem boundary: %v\n", err)
 		os.Exit(126)
 	}
-	if err := syscall.Exec(argv[0], argv, environment); err != nil {
-		fmt.Fprintf(os.Stderr, "filesystem boundary exec %s: %v\n", argv[0], err)
+	if err := syscall.Exec(program, argv, environment); err != nil {
+		fmt.Fprintf(os.Stderr, "filesystem boundary exec %s: %v\n", program, err)
 		os.Exit(126)
 	}
 }

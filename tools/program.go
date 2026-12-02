@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/levmv/skot/agent"
-	"github.com/levmv/skot/internal/canonicalpath"
 	"github.com/levmv/skot/model"
 )
 
@@ -306,7 +305,7 @@ func (manager *ProcessManager) ResolveProgramTools(declarations []ProgramTool) (
 		if err := declaration.normalize(); err != nil {
 			return nil, fmt.Errorf("tool %s: %w", strings.TrimSpace(declaration.Name), err)
 		}
-		program, err := manager.resolveProgram(declaration.Command[0])
+		program, argv0, err := manager.resolveProgram(declaration.Command[0])
 		if err != nil {
 			return nil, fmt.Errorf("tool %s: %w", declaration.Name, err)
 		}
@@ -331,7 +330,7 @@ func (manager *ProcessManager) ResolveProgramTools(declarations []ProgramTool) (
 		}
 		declaration := declaration
 		resolved = append(resolved, ResolvedProgramTool{
-			Tool:          programAgentTool(declaration, manager.programRunner(declaration, program)),
+			Tool:          programAgentTool(declaration, manager.programRunner(declaration, program, argv0)),
 			Snapshot:      snapshot,
 			CanBackground: declaration.Background != BackgroundNever || declaration.Yield > 0,
 		})
@@ -339,41 +338,82 @@ func (manager *ProcessManager) ResolveProgramTools(declarations []ProgramTool) (
 	return resolved, nil
 }
 
-func (manager *ProcessManager) resolveProgram(name string) (string, error) {
+func (manager *ProcessManager) resolveProgram(name string) (string, string, error) {
 	policy := manager.access.snapshot()
 	if !strings.ContainsRune(name, filepath.Separator) && !strings.ContainsRune(name, '/') {
-		resolved, err := exec.LookPath(name)
+		found, err := exec.LookPath(name)
 		if err != nil {
-			return "", fmt.Errorf("program %q is not on PATH: %w", name, err)
+			return "", "", fmt.Errorf("program %q is not on PATH: %w", name, err)
 		}
-		resolved = canonicalpath.Resolve(resolved)
+		argv0 := found
+		if !filepath.IsAbs(argv0) {
+			if abs, absErr := filepath.Abs(argv0); absErr == nil {
+				argv0 = abs
+			}
+		}
+		resolved, err := resolveExistingExecutable(found)
+		if err != nil {
+			return "", "", fmt.Errorf("program %q: %w", name, err)
+		}
 		if policy.protection.Protects(resolved) {
-			return "", fmt.Errorf("program %q is protected", name)
+			return "", "", fmt.Errorf("program %q is protected", name)
 		}
-		return resolved, nil
+		return resolved, argv0, nil
 	}
 	resolved := name
+	argv0 := name
 	if !filepath.IsAbs(resolved) {
 		absolute, _, info, err := policy.workspaceOnly().resolveExistingPath(resolved, true)
 		if err != nil {
-			return "", fmt.Errorf("program %q: %w", name, err)
+			return "", "", fmt.Errorf("program %q: %w", name, err)
 		}
 		if info.IsDir() {
-			return "", fmt.Errorf("program %q is a directory", name)
+			return "", "", fmt.Errorf("program %q is a directory", name)
 		}
 		resolved = absolute
+		if lexical, _, pathErr := policy.workspaceOnly().resolvePath(name); pathErr == nil {
+			argv0 = lexical
+		} else {
+			argv0 = absolute
+		}
+	} else {
+		// Resolve existing symlinks before cleaning so a symlink directory
+		// followed by ".." keeps kernel path traversal semantics.
+		target, err := resolveExistingExecutable(resolved)
+		if err != nil {
+			return "", "", fmt.Errorf("program %q: %w", name, err)
+		}
+		resolved = target
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
-		return "", fmt.Errorf("program %q: %w", name, err)
+		return "", "", fmt.Errorf("program %q: %w", name, err)
 	}
 	if info.IsDir() || info.Mode()&0o111 == 0 {
-		return "", fmt.Errorf("program %q is not executable", name)
+		return "", "", fmt.Errorf("program %q is not executable", name)
 	}
 	if policy.protection.Protects(resolved) {
-		return "", fmt.Errorf("program %q is protected", name)
+		return "", "", fmt.Errorf("program %q is protected", name)
 	}
-	return resolved, nil
+	return resolved, argv0, nil
+}
+
+func resolveExistingExecutable(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(resolved) {
+		resolved, err = filepath.Abs(resolved)
+		if err != nil {
+			return "", err
+		}
+		resolved, err = filepath.EvalSymlinks(resolved)
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.Clean(resolved), nil
 }
 
 func validateProgramArguments(raw string) ([]byte, error) {
@@ -402,7 +442,7 @@ func takeProgramBackground(raw []byte) ([]byte, bool, error) {
 	return trimmed, background, nil
 }
 
-func (manager *ProcessManager) programRunner(declaration ProgramTool, program string) func(context.Context, string) (agent.ToolOutput, error) {
+func (manager *ProcessManager) programRunner(declaration ProgramTool, program, argv0 string) func(context.Context, string) (agent.ToolOutput, error) {
 	return func(ctx context.Context, raw string) (agent.ToolOutput, error) {
 		arguments, err := validateProgramArguments(raw)
 		if err != nil {
@@ -440,10 +480,11 @@ func (manager *ProcessManager) programRunner(declaration ProgramTool, program st
 				return workdir, nil
 			},
 			build: func(policy *filesystemPolicy, workdir string) (*exec.Cmd, error) {
-				if policy.protection.contains(program) {
+				if policy.protection.contains(program) || policy.protection.contains(argv0) {
 					return nil, fmt.Errorf("configured program %q is protected", program)
 				}
-				return sandboxedProgramCommand(program, declaration.Command, workdir, policy.processBoundary(manager.currentToolHome()), declaration.Env)
+				argv := append([]string{argv0}, declaration.Command[1:]...)
+				return sandboxedProgramCommand(program, argv, workdir, policy.processBoundary(manager.currentToolHome()), declaration.Env)
 			},
 		})
 		if err != nil {

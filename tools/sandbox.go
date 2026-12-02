@@ -48,7 +48,7 @@ func (boundary Boundary) ValidateLayout() error {
 		return err
 	}
 	for _, path := range boundary.ProtectedPaths {
-		if canonicalpath.Contains(path, boundary.Workspace) {
+		if protectedPathContains(path, boundary.Workspace) {
 			return fmt.Errorf("protected path %s contains the workspace", path)
 		}
 	}
@@ -161,17 +161,20 @@ func ambientBashCommand(command, workdir string) *exec.Cmd {
 }
 
 func ambientProgramCommand(program string, argv []string, workdir string, environment map[string]string) *exec.Cmd {
+	argv = programArgv(program, argv)
 	cmd := exec.Command(program, argv[1:]...)
+	cmd.Args[0] = argv[0]
 	cmd.Dir = workdir
 	cmd.Env = mergeToolEnv(os.Environ(), environment)
 	return cmd
 }
 
-func resolvedProgramArgv(program string, argv []string) []string {
+func programArgv(program string, argv []string) []string {
 	resolved := append([]string(nil), argv...)
 	if len(resolved) == 0 {
-		resolved = []string{program}
-	} else {
+		return []string{program}
+	}
+	if resolved[0] == "" {
 		resolved[0] = program
 	}
 	return resolved
@@ -195,7 +198,7 @@ func sandboxBaseEnv(boundary Boundary) []string {
 }
 
 func sandboxPathsOverlap(first, second string) bool {
-	return canonicalpath.Contains(first, second) || canonicalpath.Contains(second, first)
+	return protectedPathContains(first, second) || protectedPathContains(second, first)
 }
 
 func mergeToolEnv(base []string, extra map[string]string) []string {

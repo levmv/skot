@@ -178,7 +178,7 @@ func (policy *filesystemPolicy) validate() error {
 		return errors.New("filesystem policy additions are nil")
 	}
 	for _, path := range policy.protection.Paths() {
-		if canonicalpath.Contains(path, policy.workspace) {
+		if protectedPathContains(path, policy.workspace) {
 			return fmt.Errorf("protected path %s contains the workspace", path)
 		}
 	}

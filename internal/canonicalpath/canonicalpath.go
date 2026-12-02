@@ -12,6 +12,19 @@ import (
 // replaced by its target. If no ancestor can be resolved, it returns the
 // absolute clean path.
 func Resolve(path string) string {
+	// Resolve an existing path before filepath.Abs/Clean can collapse a symlink
+	// directory followed by "..", which would change the target path.
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		if !filepath.IsAbs(resolved) {
+			if absolute, absErr := filepath.Abs(resolved); absErr == nil {
+				if absResolved, evalErr := filepath.EvalSymlinks(absolute); evalErr == nil {
+					return filepath.Clean(absResolved)
+				}
+				return filepath.Clean(absolute)
+			}
+		}
+		return filepath.Clean(resolved)
+	}
 	if absolute, err := filepath.Abs(path); err == nil {
 		path = absolute
 	}

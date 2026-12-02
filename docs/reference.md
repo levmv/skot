@@ -61,7 +61,9 @@ Durations use Go syntax such as `30s`, `5m`, or `1h30m`.
 | `-version` | — | Print the version and exit. |
 
 `SK_COLOR=always|never` overrides automatic styled-output detection.
-`NO_COLOR` disables styling.
+`NO_COLOR` disables styling. `TERM=dumb` (or an unset `TERM`) disables
+automatic styling, the interactive screen, and live one-shot progress; `CI`
+disables live one-shot progress.
 
 ### Which settings are used?
 
@@ -518,9 +520,9 @@ sk "review this change"
 } | SK_TOOLS=read-only sk
 ```
 
-Styled terminals show live text and tool activity unless `-v` is set.
-Redirected stdout contains only the final answer; diagnostics, resume hints,
-and verbose events go to stderr. `-retry-budget`,
+Capable styled terminals show live text and tool activity unless `-v` or `CI`
+is set. Otherwise stdout contains only the final answer; diagnostics, resume
+hints, and verbose events go to stderr. `-retry-budget`,
 `-stream-idle-timeout`, and `-max-tool-iterations` limit retries, stalled
 streams, and repeated tool calls.
 

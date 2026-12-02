@@ -302,7 +302,7 @@ func CanUseScreen(in io.Reader, out io.Writer) (*os.File, *os.File, bool) {
 	if !inOK || !outOK {
 		return nil, nil, false
 	}
-	return inFile, outFile, IsTerminalFile(inFile) && IsTerminalFile(outFile)
+	return inFile, outFile, canUseTerminalScreen(IsTerminalFile(inFile), IsTerminalFile(outFile))
 }
 
 // RunScreen restores the terminal before returning. On context.Canceled, active

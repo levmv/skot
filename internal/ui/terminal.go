@@ -22,8 +22,8 @@ func TerminalText(out io.Writer, text string) string {
 }
 
 // AnswerText formats a final one-shot answer for out. Styled output gets the
-// transcript's Markdown rendering; pipes, files, NO_COLOR, and SK_COLOR=never
-// keep the model's Markdown unchanged.
+// transcript's Markdown rendering; pipes, files, dumb terminals, NO_COLOR, and
+// SK_COLOR=never keep the model's Markdown unchanged.
 func AnswerText(out io.Writer, text string) string {
 	if !shouldUseStyle(out) {
 		return TerminalText(out, text)
@@ -36,6 +36,15 @@ func AnswerText(out io.Writer, text string) string {
 }
 
 func shouldUseStyle(out io.Writer) bool {
+	file, ok := out.(*os.File)
+	return shouldUseTerminalStyle(ok && IsTerminalFile(file))
+}
+
+// Dumb or unset TERM disables automatic styling, interactive TUI, and in-place
+// one-shot progress. Explicit SK_COLOR=always still styles static output, while
+// live progress stays off on dumb terminals and in CI environments where
+// cursor-rewriting status frames corrupt captured logs.
+func shouldUseTerminalStyle(isTerminal bool) bool {
 	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
@@ -45,8 +54,29 @@ func shouldUseStyle(out io.Writer) bool {
 	case "never", "0", "false", "no", "off":
 		return false
 	}
-	file, ok := out.(*os.File)
-	return ok && IsTerminalFile(file)
+	return isTerminal && !isDumbTerminal()
+}
+
+func canUseTerminalScreen(inTerminal, outTerminal bool) bool {
+	return inTerminal && outTerminal && !isDumbTerminal()
+}
+
+func canUseAnswerProgress(isTerminal bool) bool {
+	return isTerminal && !isDumbTerminal() && !isCIEnvironment() && shouldUseTerminalStyle(isTerminal)
+}
+
+func isDumbTerminal() bool {
+	name := strings.TrimSpace(os.Getenv("TERM"))
+	return name == "" || strings.EqualFold(name, "dumb")
+}
+
+func isCIEnvironment() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CI"))) {
+	case "", "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
 }
 
 // sanitizeTerminalText removes control sequences from model, tool, session,

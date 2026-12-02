@@ -38,11 +38,11 @@ type AnswerProgress struct {
 	stopped       chan struct{}
 }
 
-// NewAnswerProgress returns nil unless out is a terminal with styled output.
-// Callers must not write to the same terminal until Finish returns.
+// NewAnswerProgress returns nil unless out is a capable, non-CI terminal with
+// styled output. Callers must not write to the same terminal until Finish returns.
 func NewAnswerProgress(out io.Writer, root string) *AnswerProgress {
 	file, ok := out.(*os.File)
-	if !ok || !IsTerminalFile(file) || !shouldUseStyle(out) {
+	if !ok || !canUseAnswerProgress(IsTerminalFile(file)) {
 		return nil
 	}
 	size := func() (int, int) {

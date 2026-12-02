@@ -368,6 +368,11 @@ func savedReplayParts(items []model.Item, owner *model.ProviderContext, bytes []
 		clear(bytes)
 		return nil, nil
 	}
+	saved = filterReplayParts(saved)
+	if len(saved) == 0 {
+		clear(bytes)
+		return nil, nil
+	}
 	if bytes != nil {
 		// Signatures attached to readable thoughts share those thought items'
 		// budgets. The opaque placeholder accounts for all other signatures.
@@ -381,6 +386,39 @@ func savedReplayParts(items []model.Item, owner *model.ProviderContext, bytes []
 		bytes[stateIndex] += size
 	}
 	return saved, nil
+}
+
+// filterReplayParts omits unsigned empty text parts, such as the trailing
+// {"text":""} Gemini emits on STOP chunks after function calls. Replaying an
+// empty text part without a signature or unknown fields can be rejected as an
+// uninitialized Part.data oneof. Signed empty parts (e.g. final text turn
+// thought signatures) and parts carrying unknown metadata are preserved.
+func filterReplayParts(parts []part) []part {
+	var filtered []part
+	for index, value := range parts {
+		if isEmptyReplayPart(value) {
+			if filtered == nil {
+				filtered = append(make([]part, 0, len(parts)-1), parts[:index]...)
+			}
+			continue
+		}
+		if filtered != nil {
+			filtered = append(filtered, value)
+		}
+	}
+	if filtered != nil {
+		return filtered
+	}
+	return parts
+}
+
+func isEmptyReplayPart(value part) bool {
+	return value.Text != nil && *value.Text == "" &&
+		value.ThoughtSignature == "" &&
+		value.FunctionCall == nil &&
+		value.FunctionResponse == nil &&
+		value.InlineData == nil &&
+		len(value.Other) == 0
 }
 
 func partsMatchItems(parts []part, items []model.Item, bytes []int) bool {

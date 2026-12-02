@@ -216,9 +216,10 @@ func (backend *Backend) Complete(ctx context.Context, request model.Request, emi
 		return result, fmt.Errorf("%s completed without model output", backend.provider)
 	}
 	if !incomplete {
-		for _, value := range parts {
+		replay := filterReplayParts(parts)
+		for _, value := range replay {
 			if value.ThoughtSignature != "" {
-				state, err := json.Marshal(parts, json.Deterministic(true))
+				state, err := json.Marshal(replay, json.Deterministic(true))
 				if err != nil {
 					return result, err
 				}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -276,5 +277,196 @@ func TestOpaqueReasoningEstimateFollowsSignedParts(t *testing.T) {
 	projected = google.ProjectModelItems(items)
 	if len(projected) != 1 || projected[0].Kind != model.ItemAssistantText || projected[0].Text != "edited" {
 		t.Fatalf("projection after edit = %+v", projected)
+	}
+}
+
+func TestSignedPartsOmitUnsignedEmptyText(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		stream   string
+		stop     string
+		wantPart []map[string]any
+	}{
+		{
+			name: "tool call stream",
+			stream: strings.Join([]string{
+				`data: {"candidates":[{"content":{"parts":[{"text":"Checking"}]}}]}`,
+				`data: {"candidates":[{"content":{"parts":[{"functionCall":{"id":"native-call","name":"lookup","args":{"q":"x"}},"thoughtSignature":"call-sig"}]}}]}`,
+				`data: {"candidates":[{"content":{"parts":[{"thought":true,"text":""},{"text":""}]},"finishReason":"STOP"}]}`,
+			}, "\n\n") + "\n\n",
+			stop: "tool_calls",
+			wantPart: []map[string]any{
+				{"text": "Checking"},
+				{"functionCall": map[string]any{"id": "native-call", "name": "lookup", "args": map[string]any{"q": "x"}}, "thoughtSignature": "call-sig"},
+			},
+		},
+		{
+			name: "signed empty text and metadata preserved",
+			stream: strings.Join([]string{
+				`data: {"candidates":[{"content":{"parts":[{"text":"Hello"}]}}]}`,
+				`data: {"candidates":[{"content":{"parts":[{"text":"","futureMetadata":{"tag":"opaque"}},{"text":"","thoughtSignature":"empty-sig"},{"text":""}]},"finishReason":"STOP"}]}`,
+			}, "\n\n") + "\n\n",
+			stop: "stop",
+			wantPart: []map[string]any{
+				{"text": "Hello"},
+				{"text": "", "futureMetadata": map[string]any{"tag": "opaque"}},
+				{"text": "", "thoughtSignature": "empty-sig"},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			var replayed []map[string]any
+			backend := newBackend(t, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				requests++
+				if requests == 1 {
+					return googleResponse(test.stream), nil
+				}
+				var body struct {
+					Contents []struct {
+						Role  string           `json:"role"`
+						Parts []map[string]any `json:"parts"`
+					} `json:"contents"`
+				}
+				if err := json.UnmarshalRead(request.Body, &body); err != nil {
+					t.Fatal(err)
+				}
+				if len(body.Contents) < 2 || body.Contents[1].Role != "model" {
+					t.Fatalf("unexpected step 2 contents: %+v", body.Contents)
+				}
+				replayed = body.Contents[1].Parts
+				return googleResponse(`data: {"candidates":[{"content":{"parts":[{"text":"Done"}]},"finishReason":"STOP"}]}` + "\n\n"), nil
+			})})
+
+			replay, err := (model.ReplayContext{}).ForModel(model.Info{
+				BackendID:             google.BackendID("google"),
+				Provider:              "google",
+				Model:                 "test-model",
+				ProviderStateContract: google.ProviderStateContract,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			history := []model.Item{{Kind: model.ItemUserText, Text: "start"}}
+			first, err := backend.Complete(t.Context(), replay.PrepareRequest(backend, model.Request{Items: history}), nil)
+			if err != nil || first.StopReason != test.stop {
+				t.Fatalf("first response=%+v error=%v, want stop=%q", first, err, test.stop)
+			}
+			var saved []map[string]any
+			for _, item := range first.Items {
+				for _, data := range item.ProviderData {
+					if data.Kind == "gemini.parts.v1" {
+						if err := json.Unmarshal(data.Data, &saved); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			if !reflect.DeepEqual(saved, test.wantPart) {
+				t.Fatalf("saved gemini.parts.v1 = %#v, want %#v", saved, test.wantPart)
+			}
+
+			accepted, err := replay.AcceptResponse(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history = append(history, accepted.Items...)
+			hasToolCall := false
+			for _, item := range accepted.Items {
+				if item.ToolCall != nil {
+					hasToolCall = true
+					history = append(history, model.Item{
+						Kind:       model.ItemToolResult,
+						ToolResult: &model.ToolResult{CallID: item.ToolCall.ID, Content: model.TextContent("found")},
+					})
+				}
+			}
+			if !hasToolCall {
+				history = append(history, model.Item{Kind: model.ItemUserText, Text: "next"})
+			}
+
+			if _, err := backend.Complete(t.Context(), replay.PrepareRequest(backend, model.Request{Items: history}), nil); err != nil {
+				t.Fatal(err)
+			}
+			if requests != 2 || !reflect.DeepEqual(replayed, test.wantPart) {
+				t.Fatalf("requests=%d replayed parts = %#v, want %#v", requests, replayed, test.wantPart)
+			}
+		})
+	}
+}
+
+func TestSavedReplayPartsFilterLegacyUnsignedEmptyText(t *testing.T) {
+	var body struct {
+		Contents []struct {
+			Role  string           `json:"role"`
+			Parts []map[string]any `json:"parts"`
+		} `json:"contents"`
+	}
+	backend := newBackend(t, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if err := json.UnmarshalRead(request.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		return googleResponse(`data: {"candidates":[{"content":{"parts":[{"text":"Done"}]},"finishReason":"STOP"}]}` + "\n\n"), nil
+	})})
+
+	owner := &model.ProviderContext{Backend: google.BackendID("google"), Epoch: "epoch-1"}
+	request := model.Request{
+		ProviderEpoch: owner.Epoch,
+		Items: []model.Item{
+			{Kind: model.ItemUserText, Text: "look up"},
+			{
+				Kind:            model.ItemReasoning,
+				ResponseID:      "resp-1",
+				ProviderContext: owner,
+				ProviderData: []model.ProviderData{{
+					Kind: "gemini.parts.v1",
+					Data: jsontext.Value(`[
+						{"text":"Checking"},
+						{"functionCall":{"id":"native-call","name":"lookup","args":{"q":"x"}},"thoughtSignature":"call-sig"},
+						{"thought":true,"text":""},
+						{"text":""},
+						{"text":"","futureMetadata":{"tag":"opaque"}},
+						{"text":"","thoughtSignature":"empty-sig"}
+					]`),
+				}},
+			},
+			{Kind: model.ItemAssistantText, ResponseID: "resp-1", Text: "Checking"},
+			{
+				Kind:       model.ItemToolCall,
+				ResponseID: "resp-1",
+				ToolCall: &model.ToolCall{
+					ID:           "call-1",
+					Name:         "lookup",
+					RawArguments: `{"q":"x"}`,
+					ProviderReferences: []model.ProviderReference{{
+						Kind:    "gemini.function_call_id.v1",
+						Backend: owner.Backend,
+						Epoch:   owner.Epoch,
+						Data:    jsontext.Value(`"native-call"`),
+					}},
+				},
+			},
+			{Kind: model.ItemToolResult, ToolResult: &model.ToolResult{CallID: "call-1", Content: model.TextContent("found")}},
+		},
+	}
+
+	if _, err := backend.Complete(t.Context(), request, nil); err != nil {
+		t.Fatal(err)
+	}
+	wantModelParts := []map[string]any{
+		{"text": "Checking"},
+		{"functionCall": map[string]any{"id": "native-call", "name": "lookup", "args": map[string]any{"q": "x"}}, "thoughtSignature": "call-sig"},
+		{"text": "", "futureMetadata": map[string]any{"tag": "opaque"}},
+		{"text": "", "thoughtSignature": "empty-sig"},
+	}
+	if len(body.Contents) != 3 || body.Contents[1].Role != "model" || !reflect.DeepEqual(body.Contents[1].Parts, wantModelParts) {
+		t.Fatalf("replayed contents = %#v, want model parts = %#v", body.Contents, wantModelParts)
+	}
+	wantToolResponse := []map[string]any{
+		{"functionResponse": map[string]any{"id": "native-call", "name": "lookup", "response": map[string]any{"output": "found"}}},
+	}
+	if body.Contents[2].Role != "user" || !reflect.DeepEqual(body.Contents[2].Parts, wantToolResponse) {
+		t.Fatalf("tool response parts = %#v, want %#v", body.Contents[2].Parts, wantToolResponse)
 	}
 }

@@ -161,32 +161,33 @@ var Catalog = []Spec{
 		ContextWindow: 922_000, ReasoningEfforts: []string{"", "none", "low", "medium", "high", "xhigh", "max"},
 		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
 	},
-	// Subscription limits and efforts follow Codex model metadata, including
-	// max_context_window, rather than the public OpenAI API catalog.
+	// Subscription limits use the Codex catalog's max_context_window. Include
+	// only the reasoning efforts sent in Responses requests.
 	// https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json
+	// https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/protocol/src/openai_models/reasoning_effort.rs
 	{
 		URI: "openai-codex/gpt-6.2-astra", Name: "ChatGPT · GPT 6.2 Astra", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-6.2-sol", Name: "ChatGPT · GPT 6.2 Sol", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-6.1-terra", Name: "ChatGPT · GPT 6.1 Terra", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-6.1-sol", Name: "ChatGPT · GPT 6.1 Sol", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-6-astra", Name: "ChatGPT · GPT 6 Astra", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-6-sol", Name: "ChatGPT · GPT 6 Sol", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-6-luna", Name: "ChatGPT · GPT 6 Luna", API: Responses,
@@ -194,11 +195,11 @@ var Catalog = []Spec{
 	},
 	{
 		URI: "openai-codex/gpt-5.6-sol", Name: "ChatGPT · GPT 5.6 Sol", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-5.6-terra", Name: "ChatGPT · GPT 5.6 Terra", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max", "ultra"},
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
 		URI: "openai-codex/gpt-5.6-luna", Name: "ChatGPT · GPT 5.6 Luna", API: Responses,

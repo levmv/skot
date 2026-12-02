@@ -187,7 +187,7 @@ func classifyProviderError(status int, code, errorType string) modelapi.Provider
 			return modelapi.ProviderErrorPermission
 		case "rate_limit_exceeded", "rate_limit_error":
 			return modelapi.ProviderErrorRateLimit
-		case "overloaded_error", "server_is_overloaded":
+		case "overloaded_error", "server_is_overloaded", "provider_overloaded":
 			return modelapi.ProviderErrorUnavailable
 		}
 	}

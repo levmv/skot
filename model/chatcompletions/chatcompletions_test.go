@@ -852,6 +852,7 @@ func TestProviderStateContractVersionsEachReplayPolicy(t *testing.T) {
 func TestCompleteRejectsFailedGenerations(t *testing.T) {
 	for _, test := range []struct {
 		name, terminal, wantText string
+		profile                  model.ResponseProfile
 		wantKind                 model.ProviderErrorKind
 		wantRetryable            bool
 	}{
@@ -881,17 +882,30 @@ func TestCompleteRejectsFailedGenerations(t *testing.T) {
 			wantText: "Invalid messages", wantKind: model.ProviderErrorRequest,
 		},
 		{
+			name:     "provider overload code",
+			terminal: `{"error":{"code":"provider_overloaded","message":"Upstream detail"}}`,
+			wantText: "Upstream detail", wantKind: model.ProviderErrorUnavailable, wantRetryable: true,
+		},
+		{
+			name:     "provider overload in metadata",
+			terminal: `{"error":{"code":503,"message":"Upstream detail","metadata":{"error_type":"provider_overloaded"}}}`,
+			wantText: "Upstream detail", wantKind: model.ProviderErrorUnavailable, wantRetryable: true,
+		},
+		{
 			name:     "numeric request error",
+			profile:  model.ResponseProfileOpenRouter,
 			terminal: `{"error":{"code":400,"message":"Invalid messages","metadata":{"error_type":"invalid_prompt"}},"choices":[{"index":0,"delta":{},"finish_reason":"error"}]}`,
 			wantText: "Invalid messages", wantKind: model.ProviderErrorRequest,
 		},
 		{
 			name:     "numeric quota error",
+			profile:  model.ResponseProfileOpenRouter,
 			terminal: `{"error":{"code":402,"message":"Insufficient credits","metadata":{"error_type":"payment_required"}},"choices":[{"index":0,"delta":{},"finish_reason":"error"}]}`,
 			wantText: "Insufficient credits", wantKind: model.ProviderErrorQuota,
 		},
 		{
 			name:     "numeric rate limit",
+			profile:  model.ResponseProfileOpenRouter,
 			terminal: `{"error":{"code":429,"message":"Too many requests"},"choices":[{"index":0,"delta":{},"finish_reason":"error"}]}`,
 			wantText: "Too many requests", wantKind: model.ProviderErrorRateLimit, wantRetryable: true,
 		},
@@ -907,8 +921,8 @@ func TestCompleteRejectsFailedGenerations(t *testing.T) {
 			backend, err := New(Config{
 				Connection: newTestConnection(t, transport.Config{
 					API:             "chat_completions",
-					Provider:        "openrouter",
-					ResponseProfile: model.ResponseProfileOpenRouter,
+					Provider:        "gateway",
+					ResponseProfile: test.profile,
 					Endpoint:        server.URL + "/chat/completions",
 					HTTPClient:      server.Client(),
 					Authorizer:      transport.BearerToken("secret"),

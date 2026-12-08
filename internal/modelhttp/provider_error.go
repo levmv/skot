@@ -33,9 +33,10 @@ type ProviderErrorDetails struct {
 // ProviderErrorEnvelope is the common structured error object used by the
 // supported model protocols and compatible gateways.
 type ProviderErrorEnvelope struct {
-	Message string `json:"message"`
-	Type    string `json:"type,omitempty"`
-	Code    any    `json:"code,omitzero"`
+	Message string         `json:"message"`
+	Type    string         `json:"type,omitempty"`
+	Code    any            `json:"code,omitzero"`
+	Status  jsontext.Value `json:"status,omitzero"` // Google RPC status name.
 	// Compatible gateways use unrelated metadata shapes, so keep the value raw.
 	// A nonempty string metadata.error_type takes precedence over Type.
 	Metadata jsontext.Value `json:"metadata,omitzero"`
@@ -60,7 +61,12 @@ func (envelope *ProviderErrorEnvelope) errorType() string {
 	if jsonv2.Unmarshal(envelope.Metadata, &metadata) == nil && strings.TrimSpace(metadata.ErrorType) != "" {
 		return strings.TrimSpace(metadata.ErrorType)
 	}
-	return strings.TrimSpace(envelope.Type)
+	if name := strings.TrimSpace(envelope.Type); name != "" {
+		return name
+	}
+	var status string
+	_ = jsonv2.Unmarshal(envelope.Status, &status)
+	return strings.TrimSpace(status)
 }
 
 // NewProviderEnvelopeError converts an in-band provider error, which has no

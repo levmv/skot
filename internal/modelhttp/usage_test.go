@@ -18,6 +18,8 @@ func TestUsageCounterValidation(t *testing.T) {
 	}{
 		{"negative input component", "gemini", `{"promptTokenCount":10,"toolUsePromptTokenCount":-5}`, false},
 		{"negative output component", "gemini", `{"candidatesTokenCount":10,"thoughtsTokenCount":-5}`, false},
+		{"negative modality token", "gemini", `{"promptTokenCount":10,"promptTokensDetails":[{"modality":"IMAGE","tokenCount":-1}]}`, false},
+		{"image modality exceeds output", "gemini", `{"candidatesTokenCount":10,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":11}]}`, false},
 		{"negative uncached input", "anthropic_messages", `{"input_tokens":-1,"cache_read_input_tokens":10}`, false},
 		{"negative output", "chat_completions", `{"completion_tokens":-1}`, false},
 		{"negative cache", "responses", `{"input_tokens_details":{"cached_tokens":-1}}`, false},
@@ -72,5 +74,46 @@ func TestUsagePreservesLastValidSnapshot(t *testing.T) {
 	want := model.TokenCounts{InputTokens: 10, OutputTokens: 5, CachedInputTokens: 4, TotalTokens: 15}
 	if usage.Snapshot.Status != model.UsageFinal || usage.Snapshot.Tokens.Known() != want || !reflect.DeepEqual(usage.Snapshot.Costs, snapshot.Costs) || !bytes.Contains(usage.RawUsage(), []byte(`"extra":"valid"`)) {
 		t.Fatalf("invalid event contaminated later usage: %+v, %s", usage.Snapshot, usage.RawUsage())
+	}
+}
+
+func TestGeminiInputModalitiesNeedBothPromptBreakdowns(t *testing.T) {
+	var usage UsageAccumulator
+	raw := jsontext.Value(`{"promptTokenCount":100,"toolUsePromptTokenCount":5,"toolUsePromptTokensDetails":[{"modality":"TEXT","tokenCount":5}]}`)
+	if err := usage.Observe(raw, "gemini", "", false); err != nil {
+		t.Fatal(err)
+	}
+	tokens := usage.Snapshot.Tokens
+	if tokens.Known().InputTokens != 105 || tokens.InputTextTokens != nil || tokens.InputImageTokens != nil {
+		t.Fatalf("partial breakdown reported as complete: %+v", tokens)
+	}
+	if err := usage.Observe(jsontext.Value(`{"promptTokensDetails":[{"modality":"IMAGE","tokenCount":100}]}`), "gemini", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := usage.Snapshot.Tokens.Known(); got.InputTokens != 105 || got.InputTextTokens != 5 || got.InputImageTokens != 100 {
+		t.Fatalf("complete breakdown = %+v", got)
+	}
+}
+
+func TestGeminiModalityTokenDetails(t *testing.T) {
+	var usage UsageAccumulator
+	raw := jsontext.Value(`{
+		"promptTokenCount": 300,
+		"candidatesTokenCount": 1300,
+		"thoughtsTokenCount": 50,
+		"promptTokensDetails": [{"modality": "TEXT", "tokenCount": 42}, {"modality": "IMAGE", "tokenCount": 258}],
+		"candidatesTokensDetails": [{"modality": "IMAGE", "tokenCount": 1290}]
+	}`)
+	if err := usage.Observe(raw, "gemini", "", true); err != nil {
+		t.Fatal(err)
+	}
+	tokens := usage.Snapshot.Tokens
+	want := model.TokenCounts{
+		InputTokens: 300, InputTextTokens: 42, InputImageTokens: 258,
+		OutputTokens: 1350, ReasoningTokens: 50, OutputImageTokens: 1290,
+		TotalTokens: 1650,
+	}
+	if tokens.Known() != want || tokens.OutputTextTokens != nil {
+		t.Fatalf("tokens = %+v (known=%+v)", tokens, tokens.Known())
 	}
 }

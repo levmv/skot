@@ -1,8 +1,8 @@
 // Package images generates and edits images through dedicated image APIs.
-// Each Generate call makes one HTTP request: Skot does not retry, fall back to
+// Each generation makes one HTTP request: Skot does not retry, fall back to
 // another route, or split Count into separate requests. Applications keep image
 // versions, choose references for the next edit, and account for usage, which
-// is returned even when Generate fails.
+// is returned even when generation fails.
 package images
 
 import (
@@ -30,12 +30,14 @@ const (
 	OpenAIImages API = "openai_images"
 	// OpenRouterImages uses /images and reports USD costs.
 	OpenRouterImages API = "openrouter_images"
+	// GeminiImages uses Gemini generateContent for generation and editing.
+	GeminiImages API = "gemini_images"
 )
 
 var (
 	// ErrNoImage reports a completed response that contains no image.
 	ErrNoImage = errors.New("image response contains no image")
-	// ErrOutputTooLarge reports a response above Config.MaxResponseBytes.
+	// ErrOutputTooLarge reports a generation response or download above its size limit.
 	ErrOutputTooLarge = errors.New("image response exceeds the local size limit")
 )
 
@@ -52,8 +54,9 @@ type Config struct {
 	// BaseURL includes the API version, such as https://api.openai.com/v1.
 	// Empty selects the official endpoint for API.
 	BaseURL string
-	// APIKey is sent as a bearer token. Authorizer replaces it; specifying both
-	// is an error. With neither, only Header can authorize requests.
+	// APIKey uses Bearer for OpenAIImages and OpenRouterImages, and
+	// x-goog-api-key for GeminiImages. Authorizer replaces that behavior;
+	// specifying both is an error. With neither, only Header can authorize requests.
 	APIKey     string
 	Authorizer transport.Authorizer
 	// Nil uses Skot's transport, which waits up to five minutes for response
@@ -90,6 +93,10 @@ func New(config Config) (*Client, error) {
 		defaultBaseURL, generatePath, editPath = "https://api.openai.com/v1", "/images/generations", "/images/edits"
 	case OpenRouterImages:
 		defaultBaseURL, generatePath, editPath = "https://openrouter.ai/api/v1", "/images", "/images"
+	case GeminiImages:
+		defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+		generatePath = "/models/" + url.PathEscape(config.Model) + ":generateContent"
+		editPath = generatePath
 	case "":
 		return nil, model.MarkInvalidRequest(errors.New("image API is required"))
 	default:
@@ -118,7 +125,11 @@ func New(config Config) (*Client, error) {
 		if authorizer != nil {
 			return nil, model.MarkInvalidRequest(errors.New("supply either an API key or an authorizer, not both"))
 		}
-		authorizer = transport.BearerToken(key)
+		if config.API == GeminiImages {
+			authorizer = transport.HeaderToken("x-goog-api-key", key)
+		} else {
+			authorizer = transport.BearerToken(key)
+		}
 	}
 	route := modelhttp.Route{
 		Provider: config.Provider, Model: config.Model, Authorizer: authorizer,
@@ -158,12 +169,15 @@ type Request struct {
 	// provider's hidden context from the call that produced it.
 	References []Image
 	// Count is the number of images requested; zero requests one. The response
-	// may contain a different number.
+	// may contain a different number. GeminiImages accepts only 0 or 1.
 	Count int
 	// Size, Quality, Background, and Format set size, quality, background, and
-	// output_format.
+	// output_format on OpenAIImages and OpenRouterImages.
 	Size, Quality, Background, Format string
-	// Compression sets output_compression, from 0 to 100.
+	// AspectRatio (e.g. "16:9") and Resolution (e.g. "2K") apply to GeminiImages
+	// and OpenRouterImages. Neither setting is derived from Size.
+	AspectRatio, Resolution string
+	// Compression sets output_compression, from 0 to 100, on OpenAIImages and OpenRouterImages.
 	Compression *int
 	// StreamIdleTimeout limits silence in a streamed response and requires a
 	// preview callback. Zero disables the limit.
@@ -184,8 +198,8 @@ type OpenAIOptions struct {
 }
 
 type OpenRouterOptions struct {
-	// AspectRatio and Resolution are sent unchanged; Size is not derived from
-	// them.
+	// Deprecated: use Request.AspectRatio and Request.Resolution. If both forms
+	// specify the same setting, their values must match.
 	AspectRatio, Resolution string
 	// User is a stable identifier of the application's end user.
 	User string
@@ -211,7 +225,7 @@ type Response struct {
 // previews it cannot decode. An empty function consumes the stream without
 // showing previews but does not stop the provider from generating them.
 // Streaming support depends on the route, and Generate does not retry without
-// it.
+// it. GeminiImages does not support previews.
 //
 // Generate borrows request until it returns. Returned images and previews do
 // not alias request or internal buffers; treat preview data as read-only.
@@ -229,8 +243,52 @@ type Response struct {
 //
 // An error does not prove that the provider did not bill the generation: a
 // decoding error or local limit can reject a response that was already paid
-// for. Record Response.Usage after every call.
-func (client *Client) Generate(ctx context.Context, request Request, onPreview func(Image)) (result Response, returnErr error) {
+// for. Record Response.Usage after every call. For routes that may return
+// URLs instead of bytes, call GenerateArtifacts rather than Generate.
+func (client *Client) Generate(ctx context.Context, request Request, onPreview func(Image)) (Response, error) {
+	artifacts, err := client.GenerateArtifacts(ctx, request, onPreview)
+	result := Response{Usage: artifacts.Usage, RawUsage: artifacts.RawUsage}
+	var remote bool
+	for _, artifact := range artifacts.Artifacts {
+		if artifact.Image != nil {
+			result.Images = append(result.Images, *artifact.Image)
+		} else {
+			remote = true
+		}
+	}
+	if remote {
+		err = errors.Join(err, model.MarkProviderFailure(fmt.Errorf("%s returned an image by URI instead of bytes", client.provider)))
+	}
+	return result, err
+}
+
+// Artifact is one final output. Exactly one of Image and Remote is non-nil.
+// Neither generating nor inspecting a remote artifact downloads it.
+type Artifact struct {
+	Image  *Image
+	Remote *RemoteImage
+}
+
+// RemoteImage locates an upstream file. URI is untrusted and may be private,
+// short-lived, or signed; do not log it or forward route credentials to it.
+type RemoteImage struct {
+	URI       string
+	MediaType string // Reported image MIME type, if any.
+}
+
+// ArtifactResponse holds final artifacts in provider order. As with Response,
+// inspect both output and usage even on error.
+type ArtifactResponse struct {
+	Artifacts []Artifact
+	Usage     model.Usage
+	RawUsage  jsontext.Value
+}
+
+// GenerateArtifacts makes the same single generation or edit request as Generate,
+// but accepts URI-only results. A nil error means at least one final artifact.
+// Previews, when supported, still contain only inline bytes. To download a
+// public HTTPS result, call FetchPublicImage separately; do not regenerate it.
+func (client *Client) GenerateArtifacts(ctx context.Context, request Request, onPreview func(Image)) (result ArtifactResponse, returnErr error) {
 	var usage modelhttp.UsageAccumulator
 	defer func() {
 		result.Usage = usage.Snapshot
@@ -275,7 +333,10 @@ func (client *Client) Generate(ctx context.Context, request Request, onPreview f
 	parser := responseParser{client: client, usage: &usage, result: &result}
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if media == "text/event-stream" {
+		if client.api == GeminiImages {
+			return result, fmt.Errorf("%s returned an image stream instead of a generateContent JSON response", client.provider)
+		}
 		return result, parser.readStream(ctx, reader, request.StreamIdleTimeout, onPreview)
 	}
-	return result, parser.readJSON(reader, response.ContentLength)
+	return result, parser.readJSON(reader, response.ContentLength, response.Header)
 }

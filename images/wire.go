@@ -66,9 +66,31 @@ func (client *Client) buildRequest(request Request, stream bool) ([]byte, error)
 	if (request.OpenAI != nil && client.api != OpenAIImages) || (request.OpenRouter != nil && client.api != OpenRouterImages) {
 		return nil, errors.New("image options do not match the selected image API")
 	}
+	if client.api == OpenAIImages && (request.AspectRatio != "" || request.Resolution != "") {
+		return nil, errors.New("OpenAI Images uses Size, not AspectRatio or Resolution")
+	}
+	if client.api == GeminiImages {
+		if stream {
+			return nil, errors.New("previews are not supported by GeminiImages")
+		}
+		if request.Count > 1 {
+			return nil, errors.New("image counts greater than one are not supported by GeminiImages")
+		}
+		if request.Size != "" || request.Quality != "" || request.Background != "" || request.Format != "" || request.Compression != nil {
+			return nil, errors.New("use AspectRatio and Resolution with GeminiImages, not Size, Quality, Background, Format, or Compression")
+		}
+	}
+	mediaTypes, err := referenceMediaTypes(request)
+	if err != nil {
+		return nil, err
+	}
+	if client.api == GeminiImages {
+		return marshalImageRequest(geminiRequest(request, mediaTypes))
+	}
 	wire := wireRequest{
 		Model: client.model, Prompt: request.Prompt, N: max(1, request.Count),
 		Size: request.Size, Quality: request.Quality, Background: request.Background,
+		AspectRatio: request.AspectRatio, Resolution: request.Resolution,
 		OutputFormat: request.Format, OutputCompression: request.Compression, Stream: stream,
 	}
 	if options := request.OpenAI; options != nil {
@@ -83,27 +105,19 @@ func (client *Client) buildRequest(request Request, stream bool) ([]byte, error)
 		wire.SafetyIdentifier, wire.PartialImages = options.SafetyIdentifier, options.PartialImages
 	}
 	if options := request.OpenRouter; options != nil {
-		wire.AspectRatio, wire.Resolution, wire.User = options.AspectRatio, options.Resolution, options.User
-	}
-	// Check the encoded size before allocating data URLs for large references.
-	size := len(request.Prompt)
-	mediaTypes := make([]string, len(request.References))
-	for index, reference := range request.References {
-		mediaType, _, err := mime.ParseMediaType(reference.MediaType)
-		if err != nil || !strings.HasPrefix(mediaType, "image/") {
-			return nil, fmt.Errorf("reference %d has no image media type", index)
+		if wire.AspectRatio != "" && options.AspectRatio != "" && wire.AspectRatio != options.AspectRatio {
+			return nil, errors.New("conflicting aspect ratios in Request and OpenRouterOptions")
 		}
-		if len(reference.Data) == 0 {
-			return nil, fmt.Errorf("reference %d has no image bytes", index)
+		if wire.Resolution != "" && options.Resolution != "" && wire.Resolution != options.Resolution {
+			return nil, errors.New("conflicting resolutions in Request and OpenRouterOptions")
 		}
-		if reference.Width < 0 || reference.Height < 0 {
-			return nil, fmt.Errorf("reference %d has negative dimensions", index)
+		if options.AspectRatio != "" {
+			wire.AspectRatio = options.AspectRatio
 		}
-		mediaTypes[index] = mediaType
-		size += len(mediaType) + base64.StdEncoding.EncodedLen(len(reference.Data))
-		if size > limits.MaxModelRequestBytes {
-			return nil, requestTooLarge(size)
+		if options.Resolution != "" {
+			wire.Resolution = options.Resolution
 		}
+		wire.User = options.User
 	}
 	for index, reference := range request.References {
 		dataURL := "data:" + mediaTypes[index] + ";base64," + base64.StdEncoding.EncodeToString(reference.Data)
@@ -116,6 +130,40 @@ func (client *Client) buildRequest(request Request, stream bool) ([]byte, error)
 			wire.InputReferences = append(wire.InputReferences, reference)
 		}
 	}
+	return marshalImageRequest(wire)
+}
+
+func referenceMediaTypes(request Request) ([]string, error) {
+	// Check the encoded size before allocating data URLs for large references.
+	size := len(request.Prompt)
+	if size > limits.MaxModelRequestBytes {
+		return nil, requestTooLarge(size)
+	}
+	mediaTypes := make([]string, len(request.References))
+	for index, reference := range request.References {
+		mediaType, _, err := mime.ParseMediaType(reference.MediaType)
+		if err != nil || !strings.HasPrefix(mediaType, "image/") {
+			return nil, fmt.Errorf("reference %d has no image media type", index)
+		}
+		if len(reference.Data) == 0 {
+			return nil, fmt.Errorf("reference %d has no image bytes", index)
+		}
+		if reference.Width < 0 || reference.Height < 0 {
+			return nil, fmt.Errorf("reference %d has negative dimensions", index)
+		}
+		if len(reference.Data) > limits.MaxModelRequestBytes {
+			return nil, requestTooLarge(len(reference.Data))
+		}
+		mediaTypes[index] = mediaType
+		size += len(mediaType) + base64.StdEncoding.EncodedLen(len(reference.Data))
+		if size > limits.MaxModelRequestBytes {
+			return nil, requestTooLarge(size)
+		}
+	}
+	return mediaTypes, nil
+}
+
+func marshalImageRequest(wire any) ([]byte, error) {
 	body, err := modelhttp.MarshalRequestJSON(wire)
 	if err != nil {
 		return nil, fmt.Errorf("encode image request: %w", err)

@@ -10,7 +10,6 @@ import (
 	"iter"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/levmv/skot/internal/modelhttp"
@@ -86,12 +85,6 @@ func (o *Observer) observeChunk(chunk generateResponse) error {
 }
 
 func (o *Observer) observe(fields responseFields, candidates iter.Seq[candidateFields], response bool) error {
-	if fields.ResponseID != "" {
-		o.usage.Snapshot.ResponseID = fields.ResponseID
-	}
-	if fields.ModelVersion != "" {
-		o.usage.Snapshot.Model = fields.ModelVersion
-	}
 	if reason := fields.PromptFeedback.BlockReason; reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
 		o.blockReason = reason
 	}
@@ -111,20 +104,8 @@ func (o *Observer) observe(fields responseFields, candidates iter.Seq[candidateF
 			o.finishReasons[candidate.Index] = candidate.FinishReason
 		}
 	}
-	usageErr := o.usage.Observe(fields.Usage, "gemini", o.profile, response || o.Complete())
-	var providerErr error
-	if fields.Error != nil {
-		code := ""
-		if fields.Error.Code != 0 {
-			code = strconv.Itoa(fields.Error.Code)
-		}
-		providerErr = modelhttp.NewProviderError(modelhttp.ProviderErrorDetails{
-			Provider: o.provider, Model: o.model,
-			InBandStatusCode: fields.Error.Code, Code: code,
-			Message: fields.Error.Message, Type: fields.Error.Status,
-			RetryAfter: max(o.retryAfter, modelhttp.GoogleRetryDelay(fields.Error.Details)),
-		})
-	}
+	usageErr := fields.ObserveUsage(&o.usage, o.profile, response || o.Complete())
+	providerErr := fields.ProviderError(o.provider, o.model, o.retryAfter)
 	if err := errors.Join(providerErr, candidateErr, usageErr); err != nil {
 		return o.fail(err)
 	}
@@ -200,20 +181,7 @@ func (o *Observer) BlockReason() string { return o.blockReason }
 
 func finished(reason string) bool { return reason != "" && reason != "FINISH_REASON_UNSPECIFIED" }
 
-type responseFields struct {
-	Usage          jsontext.Value `json:"usageMetadata"`
-	ResponseID     string         `json:"responseId"`
-	ModelVersion   string         `json:"modelVersion"`
-	PromptFeedback struct {
-		BlockReason string `json:"blockReason"`
-	} `json:"promptFeedback"`
-	Error *struct {
-		Code    int            `json:"code"`
-		Message string         `json:"message"`
-		Status  string         `json:"status"`
-		Details jsontext.Value `json:"details"`
-	} `json:"error"`
-}
+type responseFields = modelhttp.GeminiResponseFields
 
 type candidateFields struct {
 	Index        int    `json:"index"`

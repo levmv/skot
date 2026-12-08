@@ -135,7 +135,7 @@ Skot's reusable packages live under `github.com/levmv/skot`.
 | [model/google](model/google/) | Gemini GenerateContent backend and an observer for raw responses. |
 | [web](web/) | Standalone web search and page fetching through supported services or direct HTTP fetching. |
 | [imageinput](imageinput/) | Image preparation for model input: decoding, orientation, resizing, and metadata removal. |
-| [images](images/) | Standalone image generation and editing through the OpenAI and OpenRouter image APIs, with usage and costs. |
+| [images](images/) | Standalone image generation and editing through OpenAI Images, OpenRouter Images, and Gemini `generateContent`, with reported usage and costs. |
 | [decisions](decisions/) | Typed decisions through the TypeSafe System One API. |
 | [skills](skills/) | Agent Skills parsing and local discovery. |
 

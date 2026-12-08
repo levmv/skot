@@ -176,7 +176,7 @@ func (backend *Backend) Complete(ctx context.Context, request model.Request, emi
 				return result, fmt.Errorf("%s returned content after completion", backend.provider)
 			}
 			if finished(candidate.FinishReason) {
-				finish, completionErr = normalizeFinish(backend.provider, candidate.FinishReason)
+				finish, completionErr = modelhttp.GeminiFinishReason(backend.provider, candidate.FinishReason)
 			}
 			if completionErr != nil {
 				continue
@@ -235,30 +235,4 @@ func (backend *Backend) Complete(ctx context.Context, request model.Request, emi
 		}
 	}
 	return model.Response{Items: items, StopReason: finish}, nil
-}
-
-func normalizeFinish(provider, value string) (string, error) {
-	switch value {
-	case "STOP":
-		return "stop", nil
-	case "MAX_TOKENS":
-		return "max_tokens", nil
-	case "CONTINUATION":
-		// Returning partial output does not automatically spend another request
-		// to follow the provider's continuation token.
-		return "incomplete", nil
-	case "SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "ESCALATION":
-		return "content_filter", nil
-	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE":
-		// Generation failed; a fresh attempt can succeed with the same input.
-		return "", &model.ProviderError{Cause: fmt.Errorf("%s generation failed: %s", provider, value), Code: value, Retryable: true}
-	case "MISSING_THOUGHT_SIGNATURE":
-		return "", &model.ProviderError{Cause: fmt.Errorf("%s rejected history with a missing thought signature", provider), Code: value, Kind: model.ProviderErrorRequest}
-	case "PUP_LIMITED_DISABLED":
-		return "", &model.ProviderError{Cause: fmt.Errorf("%s account is limited or disabled", provider), Code: value, Kind: model.ProviderErrorPermission}
-	case "OTHER", "IMAGE_OTHER", "NO_IMAGE", "TOO_MANY_TOOL_CALLS":
-		return "", &model.ProviderError{Cause: fmt.Errorf("%s generation failed: %s", provider, value), Code: value}
-	default:
-		return "", modelhttp.UnsupportedCompletionReasonError(provider, value)
-	}
 }

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"strings"
 
 	"github.com/levmv/skot/model"
 )
@@ -56,20 +57,23 @@ func (usage *UsageAccumulator) Observe(raw jsontext.Value, protocol string, prof
 		return err
 	}
 	var values struct {
-		GooglePrompt             int  `json:"promptTokenCount"`
-		GoogleCandidates         int  `json:"candidatesTokenCount"`
-		GoogleThoughts           int  `json:"thoughtsTokenCount"`
-		GoogleCached             int  `json:"cachedContentTokenCount"`
-		GoogleToolPrompt         int  `json:"toolUsePromptTokenCount"`
-		GoogleTotal              *int `json:"totalTokenCount"`
-		PromptTokens             *int `json:"prompt_tokens"`
-		CompletionTokens         *int `json:"completion_tokens"`
-		InputTokens              *int `json:"input_tokens"`
-		OutputTokens             *int `json:"output_tokens"`
-		TotalTokens              *int `json:"total_tokens"`
-		PromptCacheHitTokens     *int `json:"prompt_cache_hit_tokens"`
-		CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
-		CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+		GooglePrompt             int                    `json:"promptTokenCount"`
+		GoogleCandidates         int                    `json:"candidatesTokenCount"`
+		GoogleThoughts           int                    `json:"thoughtsTokenCount"`
+		GoogleCached             int                    `json:"cachedContentTokenCount"`
+		GoogleToolPrompt         int                    `json:"toolUsePromptTokenCount"`
+		GoogleTotal              *int                   `json:"totalTokenCount"`
+		GooglePromptDetails      []googleModalityTokens `json:"promptTokensDetails"`
+		GoogleToolPromptDetails  []googleModalityTokens `json:"toolUsePromptTokensDetails"`
+		GoogleCandidatesDetails  []googleModalityTokens `json:"candidatesTokensDetails"`
+		PromptTokens             *int                   `json:"prompt_tokens"`
+		CompletionTokens         *int                   `json:"completion_tokens"`
+		InputTokens              *int                   `json:"input_tokens"`
+		OutputTokens             *int                   `json:"output_tokens"`
+		TotalTokens              *int                   `json:"total_tokens"`
+		PromptCacheHitTokens     *int                   `json:"prompt_cache_hit_tokens"`
+		CacheReadInputTokens     *int                   `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens *int                   `json:"cache_creation_input_tokens"`
 		PromptDetails            struct {
 			Cached *int `json:"cached_tokens"`
 			Write  *int `json:"cache_write_tokens"`
@@ -109,6 +113,21 @@ func (usage *UsageAccumulator) Observe(raw jsontext.Value, protocol string, prof
 		}
 		tokens.CachedInputTokens, tokens.ReasoningTokens = new(values.GoogleCached), new(values.GoogleThoughts)
 		tokens.TotalTokens = values.GoogleTotal
+		inputText, inputImage, err := googleModalityBreakdown("input", values.GooglePromptDetails, values.GoogleToolPromptDetails)
+		if err != nil {
+			return err
+		}
+		// A breakdown from just one nonempty input component is not a
+		// breakdown of their sum. Keep the totals, but don't underreport a modality.
+		promptKnown := values.GooglePrompt == 0 || len(values.GooglePromptDetails) != 0
+		toolsKnown := values.GoogleToolPrompt == 0 || len(values.GoogleToolPromptDetails) != 0
+		if promptKnown && toolsKnown {
+			tokens.InputTextTokens, tokens.InputImageTokens = inputText, inputImage
+		}
+		tokens.OutputTextTokens, tokens.OutputImageTokens, err = googleModalityBreakdown("output", values.GoogleCandidatesDetails)
+		if err != nil {
+			return err
+		}
 	case "chat_completions":
 		tokens.InputTokens, tokens.OutputTokens = values.PromptTokens, values.CompletionTokens
 		tokens.CachedInputTokens = values.PromptDetails.Cached
@@ -175,6 +194,31 @@ func (usage *UsageAccumulator) Observe(raw jsontext.Value, protocol string, prof
 		}
 	}
 	return nil
+}
+
+type googleModalityTokens struct {
+	Modality   string `json:"modality"`
+	TokenCount int    `json:"tokenCount"`
+}
+
+func googleModalityBreakdown(name string, lists ...[]googleModalityTokens) (text, image *int, err error) {
+	for _, list := range lists {
+		for _, entry := range list {
+			if entry.TokenCount < 0 {
+				return nil, nil, fmt.Errorf("invalid usage: negative %s modality token count", name)
+			}
+			switch strings.ToUpper(strings.TrimSpace(entry.Modality)) {
+			case "TEXT":
+				text, err = sumUsageTokens(name+" text", text, &entry.TokenCount)
+			case "IMAGE":
+				image, err = sumUsageTokens(name+" image", image, &entry.TokenCount)
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return text, image, nil
 }
 
 func sumUsageTokens(name string, counts ...*int) (*int, error) {

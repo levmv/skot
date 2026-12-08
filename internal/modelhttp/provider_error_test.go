@@ -202,3 +202,25 @@ func TestDeepSeekUnknownHTTP429SignalRemainsRetryableRateLimit(t *testing.T) {
 		t.Fatalf("metadata = %#v", providerErr)
 	}
 }
+
+func TestDecodeProviderErrorUsesGoogleStatusFallback(t *testing.T) {
+	body := `{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"4s"}]}}`
+	response := &http.Response{
+		Status: "429 Too Many Requests", StatusCode: http.StatusTooManyRequests,
+		Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)),
+	}
+	err := DecodeProviderError("google", "gemini", response, []byte(body), nil)
+	if err.Kind != model.ProviderErrorRateLimit || !err.Retryable || err.Code != "429" || err.Type != "resource_exhausted" || err.RetryAfter != 4*time.Second {
+		t.Fatalf("google error = %#v", err)
+	}
+
+	numericStatusBody := `{"error":{"message":"bad","status":400}}`
+	badReq := &http.Response{
+		Status: "400 Bad Request", StatusCode: http.StatusBadRequest,
+		Header: http.Header{}, Body: io.NopCloser(strings.NewReader(numericStatusBody)),
+	}
+	err = DecodeProviderError("gateway", "model", badReq, []byte(numericStatusBody), nil)
+	if err.Kind != model.ProviderErrorRequest || err.Type != "" || !strings.Contains(err.Error(), "bad") {
+		t.Fatalf("numeric status error = %#v", err)
+	}
+}

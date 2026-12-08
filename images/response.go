@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net/http"
 	"strings"
 	"time"
 
@@ -54,10 +55,10 @@ type imageFields struct {
 type responseParser struct {
 	client *Client
 	usage  *modelhttp.UsageAccumulator
-	result *Response
+	result *ArtifactResponse
 }
 
-func (parser responseParser) readJSON(body io.Reader, contentLength int64) error {
+func (parser responseParser) readJSON(body io.Reader, contentLength int64, header http.Header) error {
 	var buffer bytes.Buffer
 	if contentLength > 0 && contentLength < math.MaxInt-bytes.MinRead {
 		// Room for ReadFrom's final probe avoids growing a full buffer.
@@ -66,11 +67,18 @@ func (parser responseParser) readJSON(body io.Reader, contentLength int64) error
 	if _, err := buffer.ReadFrom(body); err != nil {
 		return fmt.Errorf("read %s image response: %w", parser.client.provider, err)
 	}
+	raw := buffer.Bytes()
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("%s image response is not a JSON object", parser.client.provider)
+	}
+	if parser.client.api == GeminiImages {
+		return parser.readGemini(raw, header)
+	}
 	var payload struct {
 		responseFields
 		Data field[[]field[imageFields]] `json:"data"`
 	}
-	if err := json.Unmarshal(buffer.Bytes(), &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fmt.Errorf("decode %s image response: %w", parser.client.provider, err)
 	}
 	errs := []error{parser.observe(payload.responseFields, true)}
@@ -79,16 +87,16 @@ func (parser responseParser) readJSON(body io.Reader, contentLength int64) error
 		errs = append(errs, fmt.Errorf("%s image data is not an array: %w", parser.client.provider, payload.Data.err))
 	}
 	for index, entry := range payload.Data.value {
-		var image Image
+		var artifact Artifact
 		err := entry.err
 		if err == nil {
-			image, err = decodeImage(entry.value)
+			artifact, err = decodeArtifact(entry.value)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s image %d: %w", parser.client.provider, index, err))
 			continue
 		}
-		parser.result.Images = append(parser.result.Images, image)
+		parser.result.Artifacts = append(parser.result.Artifacts, artifact)
 	}
 	return parser.finish(errs)
 }
@@ -142,18 +150,18 @@ func (parser responseParser) readStream(ctx context.Context, body io.ReadCloser,
 		switch {
 		case stage == "completed":
 			// The final image completes the operation; [DONE] need not follow.
-			image, imageErr := decodeImage(event.imageFields)
+			artifact, imageErr := decodeArtifact(event.imageFields)
 			if imageErr != nil {
 				return errors.Join(err, fmt.Errorf("%s image: %w", provider, imageErr))
 			}
-			parser.result.Images = append(parser.result.Images, image)
+			parser.result.Artifacts = append(parser.result.Artifacts, artifact)
 			return err
 		case err != nil:
 			return err
 		case stage == "partial_image" && onPreview != nil:
 			// A preview is only a display aid; the final image may still arrive.
-			if preview, err := decodeImage(event.imageFields); err == nil {
-				onPreview(preview)
+			if preview, err := decodeArtifact(event.imageFields); err == nil && preview.Image != nil {
+				onPreview(*preview.Image)
 			}
 		}
 	}
@@ -184,27 +192,40 @@ func (parser responseParser) finish(errs []error) error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	if len(parser.result.Images) == 0 {
+	if len(parser.result.Artifacts) == 0 {
 		return fmt.Errorf("%s: %w", parser.client.provider, ErrNoImage)
 	}
 	return nil
 }
 
-func decodeImage(fields imageFields) (Image, error) {
+func decodeArtifact(fields imageFields) (Artifact, error) {
 	if fields.Data.err != nil {
-		return Image{}, fields.Data.err
+		return Artifact{}, fields.Data.err
 	}
-	data := fields.Data.value
-	if len(data) == 0 {
-		if fields.URL.value != "" {
-			return Image{}, errors.New("image is available only by URL, which is not supported")
-		}
-		return Image{}, errors.New("image has no data")
+	if len(fields.Data.value) != 0 {
+		image := imageFromBytes(fields.Data.value, fields.MediaType.value)
+		return Artifact{Image: &image}, nil
 	}
-	result := Image{Data: data}
-	if mediaType, _, err := mime.ParseMediaType(fields.MediaType.value); err == nil && strings.HasPrefix(mediaType, "image/") {
-		result.MediaType = mediaType
+	return remoteArtifact(fields.URL.value, fields.MediaType.value)
+}
+
+func remoteArtifact(uri, mediaType string) (Artifact, error) {
+	if strings.TrimSpace(uri) == "" {
+		return Artifact{}, errors.New("image has neither data nor a URI")
 	}
+	return Artifact{Remote: &RemoteImage{URI: uri, MediaType: imageMediaType(mediaType)}}, nil
+}
+
+func imageMediaType(raw string) string {
+	mediaType, _, err := mime.ParseMediaType(raw)
+	if err == nil && strings.HasPrefix(mediaType, "image/") {
+		return mediaType
+	}
+	return ""
+}
+
+func imageFromBytes(data []byte, reportedType string) Image {
+	result := Image{Data: data, MediaType: imageMediaType(reportedType)}
 	// Header detection does not decode pixels. Formats registered by other
 	// packages are left to the provider's report.
 	if config, format, err := stdimage.DecodeConfig(bytes.NewReader(data)); err == nil {
@@ -214,7 +235,7 @@ func decodeImage(fields imageFields) (Image, error) {
 			result.Width, result.Height = config.Width, config.Height
 		}
 	}
-	return result, nil
+	return result
 }
 
 // limitedBody fails a read once the body exceeds limit bytes.

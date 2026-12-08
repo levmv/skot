@@ -101,7 +101,8 @@ func TestGenerateOpenRouterImages(t *testing.T) {
 
 	response, err := client.Generate(t.Context(), images.Request{
 		Prompt: "Векторный логотип", References: []images.Image{{MediaType: "image/png", Data: reference}}, Count: 2,
-		OpenRouter: &images.OpenRouterOptions{AspectRatio: "16:9", Resolution: "2K", User: "user-hash"},
+		AspectRatio: "16:9",
+		OpenRouter:  &images.OpenRouterOptions{Resolution: "2K", User: "user-hash"},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

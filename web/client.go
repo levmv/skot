@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/levmv/skot/internal/publichttp"
 )
 
 const (
@@ -157,7 +159,7 @@ func truncateRunes(text string, limit int) string {
 // direct HTTP. Service calls do not retry; direct HTTP may follow redirects
 // after checking each destination and reads at most 2 MiB of the page.
 func (client *Client) Fetch(ctx context.Context, request FetchRequest) (FetchResponse, error) {
-	target, err := validatePublicURL(request.URL)
+	target, err := publichttp.HTTPOrHTTPS.ParseURL(request.URL)
 	if err != nil {
 		return FetchResponse{}, err
 	}

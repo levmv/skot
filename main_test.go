@@ -906,7 +906,33 @@ func TestRunKeepsOneShotSessionForDetachedJob(t *testing.T) {
 	root := t.TempDir()
 	gate := filepath.Join(root, "release")
 	done := filepath.Join(root, "done")
-	t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
+	var sessionID string
+	waitRemoved := func(deadline time.Time, ids ...string) error {
+		for {
+			err := workspacetools.RemoveSessionJobs(context.Background(), home, ids...)
+			if !errors.Is(err, workspacetools.ErrSessionJobsActive) {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return err
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(gate, nil, 0o600)
+		var ids []string
+		if sessionID != "" {
+			ids = append(ids, sessionID)
+		} else if summaries, err := session.List(home, root); err == nil {
+			for _, summary := range summaries {
+				ids = append(ids, summary.ID)
+			}
+		}
+		if len(ids) != 0 {
+			_ = waitRemoved(time.Now().Add(5*time.Second), ids...)
+		}
+	})
 	toolsDocument := fmt.Sprintf(`{"tools":[{
 	  "name":"detached_worker","description":"run detached work",
 	  "command":["sh","-c",%q,"worker",%q,%q],
@@ -955,6 +981,7 @@ func TestRunKeepsOneShotSessionForDetachedJob(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatalf("decode result: %v; output=%q", err, stdout.String())
 	}
+	sessionID = result.SessionID
 	if result.SessionID == "" || len(result.DetachedJobs) != 1 {
 		t.Fatalf("detached result = %#v", result)
 	}
@@ -987,6 +1014,12 @@ func TestRunKeepsOneShotSessionForDetachedJob(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// Wait for the durable worker process to publish result.json and exit before
+	// t.TempDir removes home/jobs, otherwise RemoveAll can race final writes.
+	if err := waitRemoved(deadline, result.SessionID); err != nil {
+		t.Fatalf("cleanup detached worker state: %v", err)
+	}
+	sessionID = ""
 }
 
 func TestRunCustomBaseURLDoesNotRequireProviderCredential(t *testing.T) {

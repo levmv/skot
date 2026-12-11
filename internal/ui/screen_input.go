@@ -143,8 +143,8 @@ func (m screenModel) handleKey(msg tea.KeyPressMsg) (screenModel, tea.Cmd) {
 		if !m.composer.atFirstVisualLine() || (m.composer.historyAtEnd() && strings.TrimSpace(m.composer.value()) != "") {
 			return m.updateInput(msg)
 		}
-		m.historyPrevious()
-		return m, nil
+		cmd := m.historyPrevious()
+		return m, cmd
 	case !hasCtrl && isDownKey(msg):
 		if !m.composer.atLastVisualLine() {
 			return m.updateInput(msg)
@@ -152,8 +152,8 @@ func (m screenModel) handleKey(msg tea.KeyPressMsg) (screenModel, tea.Cmd) {
 		m.historyNext()
 		return m, nil
 	case action == actionHistoryPrevious:
-		m.historyPrevious()
-		return m, nil
+		cmd := m.historyPrevious()
+		return m, cmd
 	case action == actionHistoryNext:
 		m.historyNext()
 		return m, nil
@@ -290,7 +290,11 @@ func (m screenModel) submitInput() (screenModel, tea.Cmd) {
 			return m, nil
 		}
 		m.composer.reset()
-		m.composer.remember(input)
+		if private {
+			m.composer.resetHistoryCursor()
+		} else {
+			m.composer.remember(input)
+		}
 		cmd := m.startShell(command, private)
 		m.refreshTranscript()
 		return m, cmd
@@ -361,13 +365,44 @@ func (m *screenModel) cancelTurn() {
 	m.refreshTranscript()
 }
 
-func (m *screenModel) historyPrevious() {
+func (m screenModel) canRecallPromptHistory() bool {
+	if m.pendingSessionAction != sessionActionNone ||
+		m.picker.active() ||
+		m.loginProvider != "" ||
+		m.pathPrompt != notFilesystemPath ||
+		m.modelContextSelection.uri != "" ||
+		m.skillSearch.visible() {
+		return false
+	}
+	maintenance := m.maintenanceOperation()
+	return !maintenance.isMaintenance() || maintenance.kind == operationCompaction
+}
+
+func (m *screenModel) historyPrevious() tea.Cmd {
+	if !m.canRecallPromptHistory() {
+		return nil
+	}
 	if m.composer.historyPrevious() {
 		m.syncCommandSuggestions()
+		return nil
 	}
+	if len(m.composer.history) >= promptHistoryLimit {
+		return nil
+	}
+	switch m.promptHistory {
+	case promptHistoryIdle:
+		m.promptHistory = promptHistoryLoadingAndRecall
+		return m.loadWorkspacePromptHistory()
+	case promptHistoryLoading:
+		m.promptHistory = promptHistoryLoadingAndRecall
+	}
+	return nil
 }
 
 func (m *screenModel) historyNext() {
+	if !m.canRecallPromptHistory() {
+		return
+	}
 	if m.composer.historyNext() {
 		m.syncCommandSuggestions()
 	}

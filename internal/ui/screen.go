@@ -27,6 +27,7 @@ const (
 	transcriptMaxDelay = 200 * time.Millisecond
 	themeQueryTimeout  = 150 * time.Millisecond
 	terminalBell       = "\a"
+	promptHistoryLimit = 50
 )
 
 type ConversationAgent interface {
@@ -91,6 +92,7 @@ type Agent interface {
 	SessionID() string
 	StartupNotices() []string
 	ListSessions() ([]SessionSummary, error)
+	RecentInputs(context.Context, int) ([]string, error)
 	ClearSession(context.Context) (string, error)
 	ResumeSession(context.Context, string) (string, error)
 }
@@ -232,6 +234,7 @@ type compactionDoneMsg struct{ err error }
 type agentDoneMsg struct{ err error }
 
 type resumeSessionMsg struct{ idOrPrefix string }
+type promptHistoryLoadedMsg struct{ inputs []string }
 type themeQueryTimeoutMsg struct{ generation uint64 }
 
 type screenModel struct {
@@ -261,6 +264,7 @@ type screenModel struct {
 	pathPrompt     filesystemPathRow
 	pathCompletion pathCompletionCache
 	sessionStatus  agent.SessionStatus
+	promptHistory  promptHistoryState
 
 	width  int
 	height int
@@ -481,6 +485,10 @@ func (m screenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg.(type) {
 	case tea.KeyPressMsg, tea.PasteMsg:
 		m.programOutcome = ""
+		if m.promptHistory == promptHistoryLoadingAndRecall {
+			// A history key can renew the pending recall when it reaches the editor.
+			m.promptHistory = promptHistoryLoading
+		}
 	}
 	next, cmd := m.update(msg)
 	if err := next.programStatus.report(next.terminalProgramStatus()); err != nil {
@@ -516,6 +524,14 @@ func (m screenModel) update(msg tea.Msg) (screenModel, tea.Cmd) {
 		return m, tea.Tick(5*time.Second, func(time.Time) tea.Msg { return accountQuotaTickMsg{} })
 	case accountQuotaTickMsg:
 		return m, m.refreshAccountQuota()
+	case promptHistoryLoadedMsg:
+		recall := m.promptHistory == promptHistoryLoadingAndRecall
+		m.promptHistory = promptHistoryReady
+		m.composer.prependHistory(msg.inputs)
+		if recall && m.canRecallPromptHistory() && m.composer.historyPrevious() {
+			m.syncCommandSuggestions()
+		}
+		return m, nil
 	case browserLoginDoneMsg:
 		command := m.finishBrowserLogin(msg)
 		m.refreshTranscript()

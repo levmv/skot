@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -115,9 +116,8 @@ func (composer composerState) atLastVisualLine() bool {
 	return composer.editor.Line() == composer.editor.LineCount()-1 && line.RowOffset >= line.Height-1
 }
 
-func (composer *composerState) resetHistory() {
-	composer.history = nil
-	composer.historyIndex = 0
+func (composer *composerState) resetHistoryCursor() {
+	composer.historyIndex = len(composer.history)
 	composer.saved = ""
 }
 
@@ -125,11 +125,42 @@ func (composer *composerState) remember(input string) {
 	if strings.TrimSpace(input) == "" {
 		return
 	}
-	if len(composer.history) == 0 || composer.history[len(composer.history)-1] != input {
-		composer.history = append(composer.history, input)
+	if i := slices.Index(composer.history, input); i >= 0 {
+		composer.history = slices.Delete(composer.history, i, i+1)
+	} else if len(composer.history) == promptHistoryLimit {
+		composer.history = slices.Delete(composer.history, 0, 1)
 	}
-	composer.historyIndex = len(composer.history)
-	composer.saved = ""
+	composer.history = append(composer.history, input)
+	composer.resetHistoryCursor()
+}
+
+// prependHistory inserts older inputs before entries already collected in this
+// process, keeping the more recent slot when an input appears in both. Active
+// history navigation stays anchored on the same entry.
+func (composer *composerState) prependHistory(entries []string) {
+	space := promptHistoryLimit - len(composer.history)
+	if space <= 0 || len(entries) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(composer.history))
+	for _, entry := range composer.history {
+		seen[entry] = struct{}{}
+	}
+	prefix := make([]string, 0, min(space, len(entries)))
+	for index := len(entries) - 1; index >= 0 && len(prefix) < space; index-- {
+		entry := entries[index]
+		if _, duplicate := seen[entry]; duplicate || strings.TrimSpace(entry) == "" {
+			continue
+		}
+		seen[entry] = struct{}{}
+		prefix = append(prefix, entry)
+	}
+	if len(prefix) == 0 {
+		return
+	}
+	slices.Reverse(prefix)
+	composer.history = append(prefix, composer.history...)
+	composer.historyIndex += len(prefix)
 }
 
 func (composer composerState) historyAtEnd() bool {

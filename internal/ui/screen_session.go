@@ -67,6 +67,26 @@ func (m *screenModel) startClearSession() tea.Cmd {
 	}
 }
 
+type promptHistoryState uint8
+
+const (
+	promptHistoryIdle promptHistoryState = iota
+	promptHistoryLoading
+	promptHistoryLoadingAndRecall
+	promptHistoryReady
+)
+
+func (m screenModel) loadWorkspacePromptHistory() tea.Cmd {
+	client, ctx := m.agent, m.ctx
+	return func() tea.Msg {
+		inputs, err := client.RecentInputs(ctx, promptHistoryLimit)
+		if err != nil {
+			return promptHistoryLoadedMsg{}
+		}
+		return promptHistoryLoadedMsg{inputs: inputs}
+	}
+}
+
 func (m *screenModel) finishClearSession(message sessionClearedMsg) {
 	m.operation.clear()
 	m.pendingSessionAction = sessionActionNone
@@ -75,7 +95,7 @@ func (m *screenModel) finishClearSession(message sessionClearedMsg) {
 		return
 	}
 	m.resetTranscript()
-	m.composer.resetHistory()
+	m.composer.resetHistoryCursor()
 	m.refreshModelChoices()
 	m.refreshSessionStatus()
 	m.addBlock(screenBlockSystem, "new session "+app.ShortSessionID(message.id))

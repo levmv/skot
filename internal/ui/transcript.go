@@ -98,11 +98,11 @@ type transcriptState struct {
 }
 
 func (m *screenModel) loadSessionHistory() error {
-	m.composer.resetHistory()
 	state, err := m.agent.State(m.ctx)
 	if err != nil {
 		return err
 	}
+	m.composer.resetHistoryCursor()
 	m.refreshSessionStatus()
 	for index := 0; index < len(state.Items); index++ {
 		item := state.Items[index]

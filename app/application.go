@@ -600,6 +600,13 @@ func (application *Application) ListSessions() ([]SessionSummary, error) {
 	return result, nil
 }
 
+// RecentInputs returns deduplicated user inputs from earlier managed sessions
+// in the current workspace, ordered oldest to newest.
+func (application *Application) RecentInputs(ctx context.Context, limit int) ([]string, error) {
+	home, root := application.config.home, application.config.root
+	return session.RecentInputs(ctx, home, root, application.SessionID(), limit)
+}
+
 func (application *Application) ClearSession(ctx context.Context) (string, error) {
 	home := application.config.home
 	journal, id, err := session.Create(home)

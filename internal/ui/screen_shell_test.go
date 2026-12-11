@@ -53,6 +53,19 @@ func TestSubmitStartsShellMaintenance(t *testing.T) {
 	}
 }
 
+func TestPrivateShellIsNotRecalled(t *testing.T) {
+	m := testScreenModel(t, &fakeAgent{})
+	m.composer.remember("ordinary prompt")
+	// Edit a recalled prompt into a private command. Submitting it must also
+	// leave browsing mode, so the next Up still recalls the ordinary prompt.
+	m.composer.historyPrevious()
+	m.composer.setValue("!! echo private")
+	m, cmd := m.submitInput()
+	if cmd == nil || !m.composer.historyPrevious() || m.composer.value() != "ordinary prompt" {
+		t.Fatalf("history after private command: %q", m.composer.value())
+	}
+}
+
 func TestPrivateShellUsesPrivateRuntimeMethod(t *testing.T) {
 	fake := &fakeAgent{shellResult: modelapi.ToolResult{Content: modelapi.TextContent("private")}}
 	message := runShellCmd(context.Background(), fake, "printf private", true)()

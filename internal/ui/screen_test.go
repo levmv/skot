@@ -73,6 +73,8 @@ type fakeAgent struct {
 	sessionID        string
 	sessions         []SessionSummary
 	sessionErr       error
+	recentInputs     []string
+	recentInputsErr  error
 	clearID          string
 	clearErr         error
 	resumeID         string
@@ -352,6 +354,10 @@ func (fake *fakeAgent) StartupNotices() []string {
 
 func (fake *fakeAgent) ListSessions() ([]SessionSummary, error) {
 	return append([]SessionSummary(nil), fake.sessions...), fake.sessionErr
+}
+
+func (fake *fakeAgent) RecentInputs(context.Context, int) ([]string, error) {
+	return append([]string(nil), fake.recentInputs...), fake.recentInputsErr
 }
 
 func (fake *fakeAgent) ClearSession(context.Context) (string, error) {

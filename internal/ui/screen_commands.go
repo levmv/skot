@@ -332,8 +332,10 @@ func runHelpCommand(m *screenModel, _ string, _ []string) tea.Cmd {
 	return nil
 }
 
-func runClearCommand(m *screenModel, input string, _ []string) tea.Cmd {
-	m.acceptCommand(input)
+func runClearCommand(m *screenModel, _ string, _ []string) tea.Cmd {
+	m.composer.reset()
+	m.composer.resetHistoryCursor()
+	m.syncCommandSuggestions()
 	return m.startSessionAction(sessionActionClear)
 }
 

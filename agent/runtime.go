@@ -33,7 +33,7 @@ type ModelRequestPolicy struct {
 const (
 	// DefaultMaxToolIterations is an emergency fuse, not an expected working
 	// budget. It is deliberately high enough for long unattended runs.
-	DefaultMaxToolIterations  = 128
+	DefaultMaxToolIterations  = 512
 	maxModelAttemptErrorBytes = 32 * 1024
 	maxModelAttemptFieldBytes = 4 * 1024
 

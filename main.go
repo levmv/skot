@@ -111,7 +111,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	flags.IntVar(&config.contextWindow, "context-window", 0, "override model context window in tokens (0 uses model metadata)")
 	flags.StringVar(&config.retryBudget, "retry-budget", strings.TrimSpace(os.Getenv("SK_RETRY_BUDGET")), fmt.Sprintf("wall-clock budget for one logical model request, attempts included (default %s)", app.DefaultRetryBudget))
 	flags.StringVar(&config.streamIdleTimeout, "stream-idle-timeout", strings.TrimSpace(os.Getenv("SK_STREAM_IDLE_TIMEOUT")), fmt.Sprintf("maximum silence between model stream payloads (default %s)", app.DefaultStreamIdleTimeout))
-	flags.StringVar(&config.maxToolIterations, "max-tool-iterations", strings.TrimSpace(os.Getenv("SK_MAX_TOOL_ITERATIONS")), fmt.Sprintf("maximum completed model-to-tool cycles per run, or unlimited (default %d)", agent.DefaultMaxToolIterations))
+	flags.StringVar(&config.maxToolIterations, "max-tool-iterations", strings.TrimSpace(os.Getenv("SK_MAX_TOOL_ITERATIONS")), fmt.Sprintf("maximum completed model-to-tool cycles per run, or unlimited (default unlimited interactively, %d otherwise)", agent.DefaultMaxToolIterations))
 	flags.StringVar(&config.systemPrompt, "system-prompt", systemPromptEnv, "system instructions; empty disables system and project instructions")
 	flags.StringVar(&config.systemPromptFile, "system-prompt-file", strings.TrimSpace(os.Getenv("SK_SYSTEM_PROMPT_FILE")), "system instructions from a file")
 	flags.StringVar(&config.toolsFile, "tools-file", strings.TrimSpace(os.Getenv("SK_TOOLS_FILE")), "external program tool definitions (default: tools.json in the Skot data directory)")

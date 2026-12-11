@@ -57,8 +57,12 @@ type Config struct {
 	ContextWindow           int
 	RetryBudget             time.Duration
 	StreamIdleTimeout       time.Duration
-	MaxToolIterations       int
-	SystemPrompt            string
+	// MaxToolIterations bounds completed model-to-tool cycles in one run. Zero
+	// disables the fuse in interactive sessions and uses
+	// agent.DefaultMaxToolIterations for non-interactive runs and child agents.
+	// A positive value or -1 (unlimited) applies to both main and child runs.
+	MaxToolIterations int
+	SystemPrompt      string
 	// ProxyURL overrides config.json's proxy for model requests, authentication,
 	// account metadata, and web services. Empty uses config.json, then proxy
 	// environment variables. NO_PROXY and loopback bypasses still apply.

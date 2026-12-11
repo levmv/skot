@@ -43,7 +43,7 @@ Durations use Go syntax such as `30s`, `5m`, or `1h30m`.
 | `-context-window tokens` | — | Override model context metadata; `0` uses route metadata. |
 | `-retry-budget duration` | `SK_RETRY_BUDGET` | Total time allowed for one model request, including generation, retries, and delays. Default: `30m`. |
 | `-stream-idle-timeout duration` | `SK_STREAM_IDLE_TIMEOUT` | Maximum time without incoming bytes in a model stream. Default: `5m`. |
-| `-max-tool-iterations n` | `SK_MAX_TOOL_ITERATIONS` | Maximum rounds of tool calls in one run. Default: `128`; use `unlimited` to disable it. |
+| `-max-tool-iterations n` | `SK_MAX_TOOL_ITERATIONS` | Maximum rounds of tool calls in one run. Default: `unlimited` in interactive sessions, `512` for one-shot runs and child agents. |
 | `-system-prompt text` | `SK_SYSTEM_PROMPT` | Replace the built-in system instructions. An empty value disables system and project instructions; `{{workspace_root}}` inserts the workspace root. |
 | `-system-prompt-file path` | `SK_SYSTEM_PROMPT_FILE` | Read system instructions from a file. It cannot be combined with `-system-prompt`. |
 | `-root path` | `SK_ROOT` | Workspace directory. Relative tool paths start here. Default: current directory. |
@@ -420,8 +420,10 @@ user messages and selected instructions remain available.
 Use `/compact` between runs to request a summary yourself.
 
 `-context-window` overrides missing or incorrect route metadata.
-`-max-tool-iterations` limits repeated rounds of tool calls. When the limit is
-reached, Skot asks the model for a final answer with tools disabled.
+`-max-tool-iterations` limits repeated rounds of tool calls. Interactive
+sessions have no default limit; one-shot runs and child agents default to `512`.
+When a limit is reached, Skot asks the model for a final answer with tools
+disabled.
 
 ## Filesystem access
 

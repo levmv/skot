@@ -747,11 +747,48 @@ func TestApplicationRecordsResolvedProductConfiguration(t *testing.T) {
 	if snapshot.Environment.Endpoint != "https://api.deepseek.com/v1" || snapshot.Environment.Scope.Scope != workspacetools.ScopeMachine || snapshot.Environment.Scope.Network != "inherited" {
 		t.Fatalf("environment = %#v", snapshot.Environment)
 	}
-	if snapshot.RuntimePolicy.AwaitRequiredJobs || snapshot.RuntimePolicy.ContextWindow != 1_000_000 || snapshot.RuntimePolicy.MaxRequestBytes == 0 || snapshot.RuntimePolicy.MaxCompletionBytes == 0 || snapshot.RuntimePolicy.MaxModelAttempts != -1 || snapshot.RuntimePolicy.RetryBudget != DefaultRetryBudget.String() || snapshot.RuntimePolicy.StreamIdleTimeout != DefaultStreamIdleTimeout.String() || snapshot.RuntimePolicy.MaxToolIterations != agent.DefaultMaxToolIterations {
+	if snapshot.RuntimePolicy.AwaitRequiredJobs || snapshot.RuntimePolicy.ContextWindow != 1_000_000 || snapshot.RuntimePolicy.MaxRequestBytes == 0 || snapshot.RuntimePolicy.MaxCompletionBytes == 0 || snapshot.RuntimePolicy.MaxModelAttempts != -1 || snapshot.RuntimePolicy.RetryBudget != DefaultRetryBudget.String() || snapshot.RuntimePolicy.StreamIdleTimeout != DefaultStreamIdleTimeout.String() || snapshot.RuntimePolicy.MaxToolIterations != -1 {
 		t.Fatalf("runtime policy = %#v", snapshot.RuntimePolicy)
 	}
 	if snapshot.ModelContext.ToolLimitInstructions == "" {
 		t.Fatalf("model context = %#v", snapshot.ModelContext)
+	}
+}
+
+func TestOpenAppliesToolIterationDefaultsByModeAndPreservesExplicitOverrides(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
+	cases := []struct {
+		name        string
+		interactive bool
+		configured  int
+		wantMain    int
+		wantChild   int
+	}{
+		{name: "interactive default", interactive: true, configured: 0, wantMain: -1, wantChild: agent.DefaultMaxToolIterations},
+		{name: "one-shot default", interactive: false, configured: 0, wantMain: agent.DefaultMaxToolIterations, wantChild: agent.DefaultMaxToolIterations},
+		{name: "interactive explicit limit", interactive: true, configured: 25, wantMain: 25, wantChild: 25},
+		{name: "interactive explicit unlimited", interactive: true, configured: -1, wantMain: -1, wantChild: -1},
+		{name: "one-shot explicit unlimited", interactive: false, configured: -1, wantMain: -1, wantChild: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			application, err := Open(context.Background(), Config{
+				Home: t.TempDir(), Root: t.TempDir(), ModelURI: "deepseek/deepseek-v4-flash", ModelExplicit: true,
+				ToolSet: toolpolicy.ToolSetReadOnly, ToolSetExplicit: true,
+				Scope: workspacetools.ScopeMachine, ScopeExplicit: true,
+				Interactive: tc.interactive, MaxToolIterations: tc.configured,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = application.Close() })
+			if application.config.maxToolIterations != tc.wantMain {
+				t.Fatalf("main maxToolIterations = %d, want %d", application.config.maxToolIterations, tc.wantMain)
+			}
+			if application.state.children.builder.maxToolIterations != tc.wantChild {
+				t.Fatalf("child maxToolIterations = %d, want %d", application.state.children.builder.maxToolIterations, tc.wantChild)
+			}
+		})
 	}
 }
 

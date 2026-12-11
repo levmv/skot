@@ -33,9 +33,11 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 	if config.ContextWindow < 0 {
 		return nil, model.MarkInvalidRequest(errors.New("model context window cannot be negative"))
 	}
+	requestedMaxToolIterations := config.MaxToolIterations
 	config.RetryBudget = effectiveRetryBudget(config.RetryBudget)
 	config.StreamIdleTimeout = effectiveStreamIdleTimeout(config.StreamIdleTimeout)
-	config.MaxToolIterations = effectiveMaxToolIterations(config.MaxToolIterations)
+	config.MaxToolIterations = effectiveMaxToolIterations(requestedMaxToolIterations, config.Interactive)
+	childMaxToolIterations := effectiveChildMaxToolIterations(requestedMaxToolIterations)
 	if config.Resume && strings.TrimSpace(config.JournalPath) != "" {
 		return nil, model.MarkInvalidRequest(errors.New("resume cannot be combined with a journal path"))
 	}
@@ -352,7 +354,9 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 		return resources.fail(err)
 	}
 	config.ReasoningEffort = modelInfo.ReasoningEffort
-	if err := children.configure(builder, instructions, config.ModelURI, config.ReasoningEffort,
+	childBuilder := builder
+	childBuilder.maxToolIterations = childMaxToolIterations
+	if err := children.configure(childBuilder, instructions, config.ModelURI, config.ReasoningEffort,
 		buildParams.selectionAPI(), buildParams.selectionContextWindow()); err != nil {
 		return resources.fail(model.MarkInvalidRequest(err))
 	}
@@ -450,11 +454,21 @@ func effectiveRetryBudget(value time.Duration) time.Duration {
 	return DefaultRetryBudget
 }
 
-func effectiveMaxToolIterations(value int) int {
-	if value == 0 {
-		return agent.DefaultMaxToolIterations
+func effectiveMaxToolIterations(value int, interactive bool) int {
+	if value != 0 {
+		return value
 	}
-	return value
+	if interactive {
+		return -1
+	}
+	return agent.DefaultMaxToolIterations
+}
+
+func effectiveChildMaxToolIterations(value int) int {
+	if value != 0 {
+		return value
+	}
+	return agent.DefaultMaxToolIterations
 }
 
 func effectiveStreamIdleTimeout(value time.Duration) time.Duration {

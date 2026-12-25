@@ -258,7 +258,7 @@ recent session for that workspace.
 | `/scope [workspace|machine]` | Show or change the filesystem scope, added directories, and protected paths. |
 | `/theme [auto|light|dark]` | Show or persist the interactive terminal theme. Default: `auto`, which asks the terminal for its background colour and falls back to `dark` when there is no answer. Set `light` or `dark` explicitly if your terminal filters that query. |
 | `/display [compact|detailed|full]` | Show or persist transcript detail. Default: `compact`. |
-| `/context` | Show the current context budget. |
+| `/status` | Show session settings, next-request context estimate, cumulative session usage (including retries and compaction), provider-reported costs, and cached `openai-codex` subscription limits. |
 | `/compact` | Summarize older conversation history while retaining recent work. |
 | `/logout [provider]` | Remove stored credentials. |
 | `/exit`, `/quit`, `/q` | Exit Skot. |
@@ -410,7 +410,7 @@ an outer container when whole-process-tree containment matters.
 
 ## Context management
 
-`/context` estimates the input budget for the next model request, including
+`/status` estimates the input budget for the next model request, including
 instructions, tool definitions, rolling summary, history, and queued input.
 Reasoning data that will not be sent again is excluded.
 

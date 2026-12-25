@@ -59,11 +59,12 @@ type fakeAgent struct {
 	displayProfile   string
 	displayErr       error
 	contextReport    agent.ContextReport
+	usage            agent.UsageReport
 	compaction       agent.ContextCompactedRecord
 	compactionErr    error
 	providers        []ProviderStatus
 	providerErr      error
-	accountQuota     app.AccountQuota
+	accountQuotas    app.AccountQuotas
 	loginProvider    string
 	loginToken       string
 	loginErr         error
@@ -323,6 +324,10 @@ func (fake *fakeAgent) SessionStatus() agent.SessionStatus {
 	}
 }
 
+func (fake *fakeAgent) Usage(context.Context, uint64) (agent.UsageReport, error) {
+	return fake.usage, nil
+}
+
 func (fake *fakeAgent) Compact(context.Context) (agent.ContextCompactedRecord, error) {
 	return fake.compaction, fake.compactionErr
 }
@@ -331,7 +336,7 @@ func (fake *fakeAgent) ProviderStatuses() ([]ProviderStatus, error) {
 	return append([]ProviderStatus(nil), fake.providers...), fake.providerErr
 }
 
-func (fake *fakeAgent) AccountQuota() app.AccountQuota { return fake.accountQuota }
+func (fake *fakeAgent) AccountQuotas() app.AccountQuotas { return fake.accountQuotas }
 
 func (fake *fakeAgent) RefreshAccountQuota(context.Context) error { return nil }
 
@@ -587,6 +592,7 @@ func TestWorkingCommandsAreNotQueued(t *testing.T) {
 		wantError bool
 	}{
 		{input: "/help"},
+		{input: "/status"},
 		{input: "/context"},
 		{input: "/model openai/gpt"},
 		{input: "/tools read-only"},

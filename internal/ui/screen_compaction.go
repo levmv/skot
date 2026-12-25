@@ -25,7 +25,7 @@ func (m *screenModel) finishCompaction(message compactionDoneMsg) tea.Cmd {
 	if message.err != nil {
 		m.addBlock(screenBlockError, "compact: "+message.err.Error())
 	} else {
-		m.addBlock(screenBlockSystem, "context compacted\n"+formatContextReport(m.sessionStatus.ContextReport))
+		m.addBlock(screenBlockSystem, "context compacted\ncontext: "+formatContextReport(m.sessionStatus.ContextReport))
 	}
 	if input, ok := m.agent.ClaimQueuedInput(); ok {
 		m.addUserBlock(input.Text, input.InstructionReferences())
@@ -37,14 +37,14 @@ func (m *screenModel) finishCompaction(message compactionDoneMsg) tea.Cmd {
 func formatContextReport(report agent.ContextReport) string {
 	var headline string
 	if report.Window > 0 {
-		headline = fmt.Sprintf("context: %s / %s input tokens · %s available · %s model window",
+		headline = fmt.Sprintf("%s / %s input tokens · %s available · %s model window",
 			formatTokenCount(report.TotalInputTokens),
 			formatTokenCount(report.InputLimit),
 			formatTokenCount(report.AvailableInputTokens),
 			formatTokenCount(report.Window),
 		)
 	} else {
-		headline = fmt.Sprintf("context: %s estimated input tokens · model window unknown", formatTokenCount(report.TotalInputTokens))
+		headline = fmt.Sprintf("%s estimated input tokens · model window unknown", formatTokenCount(report.TotalInputTokens))
 	}
 	parts := []string{
 		"instructions " + formatTokenCount(report.InstructionTokens),

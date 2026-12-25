@@ -38,10 +38,11 @@ func TestCodexQuotaFindsTheWeeklyAccountWindow(t *testing.T) {
 		{"feature quota only", `{"rate_limit":{"primary_window":` + short + `},"additional_rate_limits":[{"rate_limit":{"primary_window":` + weekly + `}}]}`, 0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			quota, err := parseCodexAccountQuota([]byte(test.body), observed)
+			quotas, err := parseCodexAccountQuota([]byte(test.body), observed)
 			if err != nil {
 				t.Fatal(err)
 			}
+			quota := quotas.Weekly
 			if !test.available {
 				if quota != (AccountQuota{}) {
 					t.Fatalf("unavailable weekly quota = %+v", quota)
@@ -54,6 +55,31 @@ func TestCodexQuotaFindsTheWeeklyAccountWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAccountQuotaWindowsExpireIndependently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		application := newCodexTestApp(t)
+		now := time.Now()
+		client := &http.Client{Transport: appRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return codexResponse(http.StatusOK, fmt.Sprintf(`{"rate_limit":{
+				"primary_window":{"used_percent":27,"limit_window_seconds":604800,"reset_at":%d},
+				"secondary_window":{"used_percent":80,"limit_window_seconds":18000,"reset_at":%d}
+			}}`, now.Add(time.Hour).Unix(), now.Add(time.Minute).Unix())), nil
+		})}
+		if err := application.refreshAccountQuota(t.Context(), client); err != nil {
+			t.Fatal(err)
+		}
+		quotas := application.AccountQuotas()
+		if quotas.FiveHour.Window != 5*time.Hour || quotas.FiveHour.RemainingPercent != 20 ||
+			quotas.Weekly.RemainingPercent != 73 || application.AccountQuota() != quotas.Weekly {
+			t.Fatalf("account windows = %+v", quotas)
+		}
+		time.Sleep(time.Minute)
+		if got := application.AccountQuotas(); got.FiveHour != (AccountQuota{}) || got.Weekly != quotas.Weekly {
+			t.Fatalf("after five-hour reset = %+v", got)
+		}
+	})
 }
 
 func TestAccountQuotaRefreshIsThrottledAndExpiresAfterFailuresOrReset(t *testing.T) {

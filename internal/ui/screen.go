@@ -82,7 +82,7 @@ type Agent interface {
 
 	// Credentials.
 	ProviderStatuses() ([]ProviderStatus, error)
-	AccountQuota() app.AccountQuota
+	AccountQuotas() app.AccountQuotas
 	RefreshAccountQuota(context.Context) error
 	Login(context.Context, string, string) error
 	BeginBrowserLogin(context.Context, string) (app.BrowserLogin, error)
@@ -90,6 +90,7 @@ type Agent interface {
 
 	// Sessions.
 	SessionID() string
+	Usage(context.Context, uint64) (agent.UsageReport, error)
 	StartupNotices() []string
 	ListSessions() ([]SessionSummary, error)
 	RecentInputs(context.Context, int) ([]string, error)
@@ -520,6 +521,13 @@ func (m screenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m screenModel) update(msg tea.Msg) (screenModel, tea.Cmd) {
 	switch msg := msg.(type) {
+	case statusReportMsg:
+		if m.pendingSessionAction == sessionActionNone && msg.sessionID == m.agent.SessionID() {
+			m.refreshSessionStatus()
+			m.addBlock(screenBlockStatus, m.statusReport(msg, time.Now()))
+			m.refreshTranscript()
+		}
+		return m, nil
 	case accountQuotaUpdatedMsg:
 		return m, tea.Tick(5*time.Second, func(time.Time) tea.Msg { return accountQuotaTickMsg{} })
 	case accountQuotaTickMsg:

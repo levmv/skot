@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/levmv/skot/agent"
@@ -19,9 +20,9 @@ func (m *screenModel) refreshSessionStatus() {
 	m.sessionStatus = m.agent.SessionStatus()
 }
 
-func (m screenModel) footerLine() string {
-	model := strings.TrimSpace(m.agent.CurrentModel())
-	effort := strings.TrimSpace(m.agent.CurrentReasoningEffort())
+func (m screenModel) statusSelection() (model, effort, toolSet string) {
+	model = strings.TrimSpace(m.agent.CurrentModel())
+	effort = strings.TrimSpace(m.agent.CurrentReasoningEffort())
 	if model == "" {
 		// Config only applies before the agent publishes its own selection, and
 		// it covers both fields: an empty effort is a valid choice (the default),
@@ -29,13 +30,58 @@ func (m screenModel) footerLine() string {
 		model = strings.TrimSpace(m.config.ModelURI)
 		effort = strings.TrimSpace(m.config.ReasoningEffort)
 	}
-	if effort != "" {
-		model += " " + effort
-	}
-
-	toolSet := strings.TrimSpace(m.agent.CurrentToolSet())
+	toolSet = strings.TrimSpace(m.agent.CurrentToolSet())
 	if toolSet == "" {
 		toolSet = strings.TrimSpace(m.config.ToolSet)
+	}
+	return model, effort, toolSet
+}
+
+type statusReportMsg struct {
+	sessionID string
+	usage     string
+}
+
+func (m screenModel) statusReport(msg statusReportMsg, now time.Time) string {
+	var out strings.Builder
+	model, effort, toolSet := m.statusSelection()
+	out.WriteString("Session")
+	if id := app.ShortSessionID(msg.sessionID); id != "" {
+		out.WriteString(" " + id)
+	}
+	out.WriteString(statusRow("Model", compactFooterParts(model, effort)))
+	out.WriteString(statusRow("Workspace", m.config.Root))
+	out.WriteString(statusRow("Tools", compactFooterParts(toolSet, m.agent.CurrentScope())))
+	if m.sessionStatus.ImageDelivery == agent.ImageDeliveryRejected {
+		out.WriteString(statusRow("Images", "omitted"))
+	}
+
+	report := m.sessionStatus.ContextReport
+	out.WriteString("\n\nContext")
+	if report.Window > 0 {
+		out.WriteString(" · " + contextPercentLabel(report) + " used")
+	}
+	out.WriteString("\n  " + strings.ReplaceAll(formatContextReport(report), "\n", "\n  "))
+	out.WriteString("\n\n" + msg.usage)
+	if limits := formatAccountQuotas(m.agent.AccountQuotas(), now); limits != "" {
+		out.WriteString("\n\nSubscription" + limits)
+	}
+	return out.String()
+}
+
+const statusLabelWidth = 12
+
+func statusRow(label, value string) string {
+	if value == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n  %-*s%s", statusLabelWidth, label, value)
+}
+
+func (m screenModel) footerLine() string {
+	model, effort, toolSet := m.statusSelection()
+	if effort != "" {
+		model += " " + effort
 	}
 	// The footer names the tool set only when it departs from the default, the
 	// same way it stays silent about a default reasoning effort. Both are there
@@ -56,7 +102,7 @@ func (m screenModel) footerLine() string {
 	if m.sessionStatus.ImageDelivery == agent.ImageDeliveryRejected {
 		imageStatus = "images omitted"
 	}
-	quotaStatus := compactAccountQuota(m.agent.AccountQuota())
+	quotaStatus := compactAccountQuota(m.agent.AccountQuotas().Weekly)
 	if visibleLen(compactFooterParts(model, contextStatus, quotaStatus, toolSet, scope, imageStatus)) > m.contentWidth() {
 		quotaStatus = ""
 	}
@@ -145,13 +191,17 @@ func compactContextStatus(report agent.ContextReport) string {
 	if report.Window <= 0 {
 		return ""
 	}
+	return "ctx " + contextPercentLabel(report)
+}
+
+func contextPercentLabel(report agent.ContextReport) string {
 	percent := contextUsagePercent(report)
 	if percent == 0 && report.TotalInputTokens > 0 {
 		// Rounding to zero beside a visible token count reads as a
 		// contradiction, so a used-but-tiny context says so directly.
-		return "ctx <1%"
+		return "<1%"
 	}
-	return fmt.Sprintf("ctx ~%d%%", percent)
+	return fmt.Sprintf("~%d%%", percent)
 }
 
 func contextUsagePercent(report agent.ContextReport) int {

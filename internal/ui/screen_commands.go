@@ -86,7 +86,7 @@ func init() {
 		{name: "/scope", description: "show or switch filesystem scope", usage: "/scope [workspace|machine]", maxArgs: 1, duringTurn: true, run: runScopeCommand},
 		{name: "/theme", description: "show or switch the terminal theme", usage: "/theme [auto|light|dark]", maxArgs: 1, duringTurn: true, run: runThemeCommand},
 		{name: "/display", description: "show or switch transcript detail", usage: "/display [compact|detailed|full]", maxArgs: 1, duringTurn: true, run: runDisplayCommand},
-		{name: "/context", description: "show context budget", usage: "/context", duringTurn: true, run: runContextCommand},
+		{name: "/status", aliases: []string{"/context"}, description: "show session details, context, usage and limits", usage: "/status", duringTurn: true, run: runStatusCommand},
 		{name: "/compact", description: "compact older context", usage: "/compact", run: runCompactCommand},
 		// Logout sits with exit rather than next to login: it is rare, and the
 		// suggestion list is ordered by how often a command is reached for.
@@ -328,7 +328,7 @@ func (m *screenModel) acceptCommand(input string) {
 
 func runHelpCommand(m *screenModel, _ string, _ []string) tea.Cmd {
 	m.composer.reset()
-	m.addBlock(screenBlockSystem, m.tuiCommandHelp())
+	m.addBlock(screenBlockHelp, m.tuiCommandHelp())
 	return nil
 }
 
@@ -497,11 +497,18 @@ func (m *screenModel) selectDisplay(value string) bool {
 	return true
 }
 
-func runContextCommand(m *screenModel, input string, _ []string) tea.Cmd {
+func runStatusCommand(m *screenModel, input string, _ []string) tea.Cmd {
 	m.acceptCommand(input)
-	m.refreshSessionStatus()
-	m.addBlock(screenBlockSystem, formatContextReport(m.sessionStatus.ContextReport))
-	return nil
+	// Reading the whole journal can be expensive in long sessions. Keep the
+	// editor and a streaming turn responsive while collecting the report.
+	client, ctx, id := m.agent, m.ctx, m.agent.SessionID()
+	return func() tea.Msg {
+		report, err := client.Usage(ctx, 0)
+		if err != nil {
+			return statusReportMsg{sessionID: id, usage: "Usage\n  Unavailable"}
+		}
+		return statusReportMsg{sessionID: id, usage: formatUsageReport(report)}
+	}
 }
 
 func runCompactCommand(m *screenModel, input string, _ []string) tea.Cmd {

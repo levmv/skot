@@ -8,20 +8,6 @@ import (
 	"github.com/levmv/skot/agent"
 )
 
-func TestContextCommandShowsBudgetBreakdown(t *testing.T) {
-	fake := &fakeAgent{contextReport: agent.ContextReport{
-		Window: 100_000, InputLimit: 80_000, TotalInputTokens: 12_500, AvailableInputTokens: 67_500,
-		InstructionTokens: 100, ToolTokens: 400, HistoryTokens: 12_000,
-	}}
-	model := testScreenModel(t, fake)
-	model.composer.setValue("/context")
-	model, _ = model.submitInput()
-	got := model.transcript.blocks[len(model.transcript.blocks)-1].text
-	if !strings.Contains(got, "context: 12.5k / 80k") || !strings.Contains(got, "history 12k") {
-		t.Fatalf("context report = %q", got)
-	}
-}
-
 func TestCompactionAcceptsInputForTheNextTurn(t *testing.T) {
 	fake := &fakeAgent{}
 	model := testScreenModel(t, fake)

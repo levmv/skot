@@ -16,6 +16,8 @@ type screenBlockKind uint8
 
 const (
 	screenBlockSystem screenBlockKind = iota
+	screenBlockStatus
+	screenBlockHelp
 	screenBlockScopeChange
 	screenBlockUser
 	screenBlockAssistant
@@ -551,6 +553,10 @@ func (m screenModel) renderBlockLines(block screenBlock) []string {
 			return m.renderProcessCompletion(*block.completion)
 		}
 		return m.padded(m.wrappedMarked(" ", m.renderSystemText(block.text)))
+	case screenBlockStatus:
+		return m.padded(m.wrappedMarked(" ", m.renderStatusText(block.text)))
+	case screenBlockHelp:
+		return m.padded(m.wrappedMarked(" ", m.renderHelpText(block.text)))
 	case screenBlockScopeChange:
 		return m.padded(m.wrappedMarked(" ", m.renderScopeChangeText(block.text)))
 	case screenBlockUser:
@@ -624,6 +630,91 @@ func (m screenModel) renderSystemLine(line string) string {
 		style = style.Hyperlink(line, "id=skot")
 	}
 	return style.Render(line)
+}
+
+// renderStatusText keeps values readable in the terminal's foreground while
+// emphasizing section headings and muting field labels and secondary notes.
+func (m screenModel) renderStatusText(text string) string {
+	lines := strings.Split(text, "\n")
+	section := ""
+	sectionLine := 0
+	for index, line := range lines {
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "  ") {
+			section, sectionLine = statusSectionTitle(line), 0
+			lines[index] = m.renderStatusHeading(line)
+			continue
+		}
+		sectionLine++
+		lines[index] = m.renderStatusBodyLine(section, sectionLine, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func statusSectionTitle(line string) string {
+	if title, _, ok := strings.Cut(line, " · "); ok {
+		return title
+	}
+	if strings.HasPrefix(line, "Session ") {
+		return "Session"
+	}
+	return line
+}
+
+func (m screenModel) renderStatusHeading(line string) string {
+	if title, rest, ok := strings.Cut(line, " · "); ok {
+		return m.summaryStyle.Render(title) + m.mutedStyle.Render(" · "+rest)
+	}
+	if rest, ok := strings.CutPrefix(line, "Session "); ok {
+		return m.summaryStyle.Render("Session") + " " + m.mutedStyle.Render(rest)
+	}
+	return m.summaryStyle.Render(line)
+}
+
+func (m screenModel) renderStatusBodyLine(section string, lineIndex int, line string) string {
+	switch section {
+	case "Context":
+		if lineIndex == 1 {
+			return line
+		}
+		return "  " + m.mutedStyle.Render(strings.TrimPrefix(line, "  "))
+	case "By model":
+		return line
+	default:
+		// statusRow pads labels into a fixed column ("  %-12s%s") with at least
+		// two trailing spaces before the value; standalone notices stay muted.
+		const prefixLen = 2 + statusLabelWidth
+		if len(line) > prefixLen && line[prefixLen-2] == ' ' && line[prefixLen-1] == ' ' {
+			return "  " + m.mutedStyle.Render(line[2:prefixLen]) + line[prefixLen:]
+		}
+		return "  " + m.mutedStyle.Render(strings.TrimPrefix(line, "  "))
+	}
+}
+
+// renderHelpText highlights section headings, keeps key bindings readable in
+// the default foreground, and mutes descriptions and trailing hints.
+func (m screenModel) renderHelpText(text string) string {
+	const helpDescColumn = 2 + 24 + 1
+	lines := strings.Split(text, "\n")
+	for index, line := range lines {
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "  ") {
+			if strings.HasSuffix(line, ".") {
+				lines[index] = m.mutedStyle.Render(line)
+			} else {
+				lines[index] = m.summaryStyle.Render(line)
+			}
+			continue
+		}
+		if len(line) > helpDescColumn && line[helpDescColumn-1] == ' ' {
+			lines[index] = line[:helpDescColumn] + m.mutedStyle.Render(line[helpDescColumn:])
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // renderScopeChangeText keeps the deliberate transition readable as ordinary

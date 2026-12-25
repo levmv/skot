@@ -3,8 +3,10 @@ package ui
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/levmv/skot/agent"
@@ -13,21 +15,88 @@ import (
 	modelapi "github.com/levmv/skot/model"
 )
 
+func TestStatusCommandAndHiddenContextAlias(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("SK_COLOR", "always")
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		tokens := modelapi.ReportedTokens{InputTokens: new(500), CachedInputTokens: new(400), OutputTokens: new(20), ReasoningTokens: new(0)}
+		fake := &fakeAgent{
+			sessionID: "session_0f3a824b1c92abcd", model: "openai-codex/gpt-6-astra", reasoningEffort: "high",
+			toolSet: "default", scope: "workspace", theme: ThemeDark,
+			contextReport: agent.ContextReport{
+				Window: 100_000, InputLimit: 80_000, TotalInputTokens: 12_500, AvailableInputTokens: 67_500,
+				InstructionTokens: 100, ToolTokens: 400, HistoryTokens: 12_000,
+			},
+			usage: agent.UsageReport{Complete: true, Usage: tokens.Known(), Attempts: []agent.ModelAttempt{{
+				ModelAttemptRecord: agent.ModelAttemptRecord{
+					Provider: "openai-codex", Model: "gpt-6-astra", Usage: modelapi.Usage{Status: modelapi.UsageFinal, Tokens: tokens},
+				},
+			}}},
+			accountQuotas: app.AccountQuotas{
+				FiveHour: app.AccountQuota{Window: 5 * time.Hour, RemainingPercent: 73, ResetsAt: now.Add(134 * time.Minute)},
+				Weekly:   app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 41, ResetsAt: now.Add(78 * time.Hour)},
+			},
+		}
+		screen := testScreenModel(t, fake)
+		screen.config.Root = "/work"
+		screen.composer.setValue("/")
+		screen.syncCommandSuggestions()
+		if got := screen.composer.suggestions; !slices.Contains(got, "/status") || slices.Contains(got, "/context") {
+			t.Fatalf("suggestions = %q", got)
+		}
+		for _, command := range []string{"/status", "/context"} {
+			screen.composer.setValue(command)
+			screen.syncCommandSuggestions()
+			submitted, cmd := screen.submitInput()
+			if cmd == nil {
+				t.Fatalf("%s did not collect usage", command)
+			}
+			screen, _ = submitted.update(cmd())
+			block := screen.transcript.blocks[len(screen.transcript.blocks)-1]
+			text := block.text
+			got := strings.Join(strings.Fields(text), " ")
+			for _, want := range []string{
+				"Session 0f3a824b1c92", "openai-codex/gpt-6-astra · high", "Workspace /work", "default · workspace",
+				"~16% used", "12.5k / 80k", "history 12k", "Input 500 · 400 cached (80%)", "Output 20 · 0 reasoning",
+				"5 hours 73% left · resets in 2h 14m", "Weekly 41% left · resets in 3d 6h",
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s missing %q in\n%s", command, want, text)
+				}
+			}
+			if strings.Contains(got, "Cost") || strings.Contains(got, "By model") || strings.Contains(got, "cache writes") {
+				t.Fatalf("unexpected details in\n%s", text)
+			}
+
+			// Ignore column padding when checking where the muted label ends.
+			rendered := strings.Join(screen.renderBlockLines(block), "\n")
+			compact := strings.ReplaceAll(rendered, " ", "")
+			value := fake.model + "·" + fake.reasoningEffort
+			if !strings.Contains(rendered, screen.summaryStyle.Render("Session")) ||
+				!strings.Contains(compact, screen.mutedStyle.Render("Model")+value) ||
+				strings.Contains(compact, screen.mutedStyle.Render(value)) {
+				t.Fatalf("%s styled report = %q", command, rendered)
+			}
+		}
+	})
+}
+
 func TestFooterShowsOptionalWeeklyQuota(t *testing.T) {
 	t.Setenv("SK_COLOR", "never")
 	for _, test := range []struct {
-		name  string
-		quota app.AccountQuota
-		want  string
+		name   string
+		quotas app.AccountQuotas
+		want   string
 	}{
-		{"remaining", app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 73}, " · week 73% left"},
-		{"exhausted", app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 0}, " · week 0% left"},
-		{"nearly exhausted", app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 0.1}, " · week <1% left"},
-		{"unavailable", app.AccountQuota{}, ""},
-		{"another period", app.AccountQuota{Window: 5 * time.Hour, RemainingPercent: 73}, ""},
+		{"remaining", app.AccountQuotas{Weekly: app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 73}}, " · week 73% left"},
+		{"exhausted", app.AccountQuotas{Weekly: app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 0}}, " · week 0% left"},
+		{"nearly exhausted", app.AccountQuotas{Weekly: app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 0.1}}, " · week <1% left"},
+		{"unavailable", app.AccountQuotas{}, ""},
+		{"another period", app.AccountQuotas{FiveHour: app.AccountQuota{Window: 5 * time.Hour, RemainingPercent: 73}}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fake := &fakeAgent{model: "openai-codex/gpt-6-astra", theme: ThemeLight, accountQuota: test.quota}
+			fake := &fakeAgent{model: "openai-codex/gpt-6-astra", theme: ThemeLight, accountQuotas: test.quotas}
 			model, err := newScreenModel(t.Context(), fake, Config{Root: "/work"}, &bytes.Buffer{})
 			if err != nil {
 				t.Fatal(err)
@@ -44,7 +113,7 @@ func TestFooterOmitsQuotaWhenItWouldCrowdTheModelAndContext(t *testing.T) {
 	t.Setenv("SK_COLOR", "never")
 	fake := &fakeAgent{
 		model: "openai-codex/gpt-6-astra", theme: ThemeLight,
-		accountQuota:  app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 73},
+		accountQuotas: app.AccountQuotas{Weekly: app.AccountQuota{Window: 7 * 24 * time.Hour, RemainingPercent: 73}},
 		contextReport: agent.ContextReport{Window: 100_000, TotalInputTokens: 12_000},
 	}
 	model, err := newScreenModel(t.Context(), fake, Config{Root: "/work"}, &bytes.Buffer{})

@@ -145,6 +145,12 @@ type AccountQuota struct {
 	ObservedAt       time.Time
 }
 
+// AccountQuotas holds the account-wide windows. Either can be unavailable.
+type AccountQuotas struct {
+	FiveHour AccountQuota
+	Weekly   AccountQuota
+}
+
 // ModelChoice is one locally known route presented to frontends. Unavailable
 // choices are descriptive only and must not appear as ordinary selections.
 type ModelChoice struct {

@@ -20,23 +20,32 @@ const (
 // Account metadata stays outside the agent journal. The credential fingerprint
 // also detects another Skot process replacing the login; tokens are not cached.
 type accountQuotaCache struct {
-	value      AccountQuota
+	value      AccountQuotas
 	credential [sha256.Size]byte
 	attempted  time.Time
 	generation uint64
 }
 
-// AccountQuota returns a fresh allowance for the selected provider, if known.
-// It never performs I/O and is safe while a refresh or model request is running.
+// AccountQuota returns the weekly allowance for the selected provider.
 func (application *Application) AccountQuota() AccountQuota {
+	return application.AccountQuotas().Weekly
+}
+
+// AccountQuotas returns fresh allowances for the selected provider, if known.
+// It never performs I/O and is safe while a refresh or model request is running.
+func (application *Application) AccountQuotas() AccountQuotas {
 	provider, _, _ := modelconfig.ParseURI(application.CurrentModel())
 	if provider != codexauth.Provider {
-		return AccountQuota{}
+		return AccountQuotas{}
 	}
 	application.mu.RLock()
-	quota := application.state.accountQuota.value
+	quotas := application.state.accountQuota.value
 	application.mu.RUnlock()
 	now := time.Now()
+	return AccountQuotas{FiveHour: quotas.FiveHour.fresh(now), Weekly: quotas.Weekly.fresh(now)}
+}
+
+func (quota AccountQuota) fresh(now time.Time) AccountQuota {
 	if quota.Window <= 0 || quota.ObservedAt.IsZero() || now.Before(quota.ObservedAt) ||
 		now.Sub(quota.ObservedAt) >= accountQuotaMaxAge || !now.Before(quota.ResetsAt) {
 		return AccountQuota{}

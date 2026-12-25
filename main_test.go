@@ -66,7 +66,7 @@ func TestWriteResumeHint(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var output bytes.Buffer
-			writeResumeHint(&output, test.id)
+			writeResumeHint(t.Context(), &output, test.id)
 			if output.String() != test.want {
 				t.Fatalf("output = %q, want %q", output.String(), test.want)
 			}
@@ -76,7 +76,7 @@ func TestWriteResumeHint(t *testing.T) {
 
 func TestVerboseEmitterReportsDurableStatusEvents(t *testing.T) {
 	var output bytes.Buffer
-	emit := verboseEmitter(true, &output)
+	emit := verboseEmitter(t.Context(), true, &output)
 	for _, event := range []agent.Event{
 		{Kind: agent.EventBoundaryDelivered, Text: "background work completed", Sequence: 4},
 		{Kind: agent.EventContextCompacted, Text: "context compacted", Sequence: 5},
@@ -242,7 +242,7 @@ func TestWriteJSONResultReportsFilesystemError(t *testing.T) {
 	var stdout bytes.Buffer
 	run := agent.RunResult{RunID: "run_test", Status: agent.RunFailed}
 	runErr := &os.PathError{Op: "write", Path: "session-\xff.jsonl", Err: os.ErrPermission}
-	if err := writeJSONResult(&stdout, run, model.TokenCounts{}, "", jsonRunMetadata{}, runErr); err != nil {
+	if err := writeJSONResult(t.Context(), &stdout, run, model.TokenCounts{}, "", jsonRunMetadata{}, runErr); err != nil {
 		t.Fatal(err)
 	}
 	var result jsonResult
@@ -1842,4 +1842,149 @@ func toolSchemaHasProperty(t *testing.T, tools []jsontext.Value, toolName, prope
 	}
 	t.Fatalf("%s tool is missing", toolName)
 	return false
+}
+
+type signalingPipeReader struct {
+	*os.File
+	started chan struct{}
+}
+
+func (r *signalingPipeReader) Read(p []byte) (int, error) {
+	select {
+	case <-r.started:
+	default:
+		close(r.started)
+	}
+	return r.File.Read(p)
+}
+
+type signalingPipeWriter struct {
+	io.Writer
+	started chan struct{}
+}
+
+func (w *signalingPipeWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.started:
+	default:
+		close(w.started)
+	}
+	return w.Writer.Write(p)
+}
+
+func TestReadPromptAndWriteContextCancelBlockedPipes(t *testing.T) {
+	t.Run("blocked stdin pipe", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		defer writer.Close()
+
+		started := make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := readPrompt(ctx, nil, &signalingPipeReader{File: reader, started: started})
+			done <- err
+		}()
+		<-started
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("readPrompt error = %v, want context.Canceled", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("readPrompt hung on cancelled stdin pipe")
+		}
+	})
+
+	t.Run("blocked stdout pipe", func(t *testing.T) {
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+
+		started := make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- writeContext(ctx, &signalingPipeWriter{Writer: writer, started: started}, []byte("never read"))
+		}()
+		<-started
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("writeContext error = %v, want context.Canceled", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("writeContext hung on cancelled stdout pipe")
+		}
+	})
+
+	t.Run("blocked post-cancel write times out", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		if err := writeContext(ctx, writer, []byte("blocked")); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("blocked post-cancel write = %v, want context.DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestRunJSONCancelledPreservesJSONResultAndResumeHint(t *testing.T) {
+	started := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "text/event-stream")
+		writer.WriteHeader(http.StatusOK)
+		if flusher, ok := writer.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-request.Context().Done()
+	}))
+	defer server.Close()
+	clearMainWebCredentials(t)
+	t.Setenv("DEEPSEEK_API_KEY", "secret")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{
+			"-model", "deepseek/test-model", "-base-url", server.URL,
+			"-home", t.TempDir(), "-root", t.TempDir(), "-save-session", "-json", "task",
+		}, bytes.NewReader(nil), &stdout, &stderr)
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("run returned before model request started: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for model request")
+	}
+	cancel()
+	err := <-done
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "write JSON result") {
+		t.Fatalf("cancelled run error = %v", err)
+	}
+	var result jsonResult
+	if decodeErr := json.Unmarshal(stdout.Bytes(), &result); decodeErr != nil {
+		t.Fatalf("decode cancelled JSON: %v; stdout=%q", decodeErr, stdout.String())
+	}
+	if result.Status != agent.RunCancelled || result.SessionID == "" {
+		t.Fatalf("cancelled JSON result = %#v", result)
+	}
+	if !strings.Contains(stderr.String(), "Resume with: sk resume ") {
+		t.Fatalf("stderr missing resume hint: %q", stderr.String())
+	}
 }

@@ -281,7 +281,7 @@ func modelChoiceDiagnosticDescription(choice ModelChoice) string {
 }
 
 func formatModelTokenCount(tokens int) string {
-	if tokens < 1_000_000 {
+	if tokens < 999_500 {
 		return fmt.Sprintf("%dK", (tokens+500)/1000)
 	}
 	millions := float64(tokens) / 1_000_000

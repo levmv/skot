@@ -86,8 +86,11 @@ func main() {
 	if err == nil {
 		err = run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}
+	// Restore default signal handling before best-effort stderr reporting and
+	// bound the write so a merged 2>&1 blocked pipe cannot hang process exit.
+	cancel()
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintf(os.Stderr, "sk: %s\n", ui.TerminalText(os.Stderr, err.Error()))
+		_ = writeContext(ctx, os.Stderr, []byte(fmt.Sprintf("sk: %s\n", ui.TerminalText(os.Stderr, err.Error()))))
 		os.Exit(exitCodeFor(err))
 	}
 }
@@ -137,8 +140,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	parsedOffset := len(args) - flags.NArg()
 	explicitPrompt := parsedOffset > 0 && args[parsedOffset-1] == "--"
 	if config.showVersion {
-		_, err := fmt.Fprintf(stdout, "sk %s\n", version)
-		return err
+		return writeContext(ctx, stdout, []byte(fmt.Sprintf("sk %s\n", version)))
 	}
 	invocation := parseInvocation(flags.Args(), explicitPrompt)
 	if invocation.update {
@@ -183,8 +185,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	var prompt string
 	if !interactive {
-		prompt, err = readPrompt(invocation.args, stdin)
+		prompt, err = readPrompt(ctx, invocation.args, stdin)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			return model.MarkInvalidRequest(err)
 		}
 	}
@@ -214,9 +219,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			returnErr = errors.Join(returnErr, waitForCleanup(ctx, func() error {
 				// Close drops the session, so print its resume hint first.
-				writeDetachedJobs(stderr, application.RunningDetachedJobs())
+				writeDetachedJobs(ctx, stderr, application.RunningDetachedJobs())
 				if application.HasUserTurn() {
-					writeResumeHint(stderr, application.ShortSessionID())
+					writeResumeHint(ctx, stderr, application.ShortSessionID())
 				}
 				return application.Close()
 			}))
@@ -225,7 +230,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}()
 	for _, notice := range application.StartupNotices() {
-		fmt.Fprintln(stderr, "sk: "+ui.TerminalText(stderr, notice))
+		_ = writeContext(ctx, stderr, []byte("sk: "+ui.TerminalText(stderr, notice)+"\n"))
 	}
 	if interactive {
 		return ui.RunScreen(ctx, application, ui.Config{
@@ -253,7 +258,7 @@ func runOneShot(ctx context.Context, application *app.Application, config cliCon
 	var emit agent.EmitFunc
 	var progress *ui.AnswerProgress
 	if measureUsage {
-		observer = &runEventObserver{verbose: verboseEmitter(config.verbose, stderr)}
+		observer = &runEventObserver{verbose: verboseEmitter(ctx, config.verbose, stderr)}
 		emit = observer.emit
 	} else if progress = ui.NewAnswerProgress(stdout, application.Root()); progress != nil {
 		// Verbose and JSON runs write their own output while the run works.
@@ -294,7 +299,7 @@ func runOneShot(ctx context.Context, application *app.Application, config cliCon
 			ModelAttempts:    int(observer.modelAttempts.Load()),
 			Accounting:       accounting,
 		}
-		if err := writeJSONResult(stdout, result, usage, application.SessionID(), metadata, runErr); err != nil {
+		if err := writeJSONResult(ctx, stdout, result, usage, application.SessionID(), metadata, runErr); err != nil {
 			return errors.Join(runErr, fmt.Errorf("write JSON result: %w", err))
 		}
 	} else if progress != nil {
@@ -302,18 +307,18 @@ func runOneShot(ctx context.Context, application *app.Application, config cliCon
 			return errors.Join(runErr, fmt.Errorf("write answer: %w", err))
 		}
 	} else if runErr == nil || result.Answer != "" {
-		if _, err := fmt.Fprintln(stdout, ui.AnswerText(stdout, result.Answer)); err != nil {
+		if err := writeContext(ctx, stdout, []byte(ui.AnswerText(stdout, result.Answer)+"\n")); err != nil {
 			return errors.Join(runErr, fmt.Errorf("write answer: %w", err))
 		}
 	}
 	if config.verbose && !config.jsonOutput && accounting != nil {
-		fmt.Fprintf(stderr, "[usage: prompt=%d cached=%d cache_write=%d completion=%d reasoning=%d total=%d complete=%t]\n",
-			usage.InputTokens, usage.CachedInputTokens, usage.CacheWriteInputTokens, usage.OutputTokens, usage.ReasoningTokens, usage.TotalTokens, accounting.Complete)
+		_ = writeContext(ctx, stderr, []byte(fmt.Sprintf("[usage: prompt=%d cached=%d cache_write=%d completion=%d reasoning=%d total=%d complete=%t]\n",
+			usage.InputTokens, usage.CachedInputTokens, usage.CacheWriteInputTokens, usage.OutputTokens, usage.ReasoningTokens, usage.TotalTokens, accounting.Complete)))
 	}
 	autoRetained := !sessionWasResumable && application.SessionID() != ""
-	writeDetachedJobs(stderr, application.RunningDetachedJobs())
+	writeDetachedJobs(ctx, stderr, application.RunningDetachedJobs())
 	if config.saveSession || len(result.DetachedJobs) != 0 || autoRetained {
-		writeResumeHint(stderr, application.ShortSessionID())
+		writeResumeHint(ctx, stderr, application.ShortSessionID())
 	}
 	return runErr
 }
@@ -330,27 +335,29 @@ func systemPromptMode(prompt string, explicit bool) string {
 
 // writeDetachedJobs names work that keeps running after Skot exits, so it is
 // not forgotten once the conversation is gone.
-func writeDetachedJobs(output io.Writer, jobs []workspacetools.DetachedJob) {
+func writeDetachedJobs(ctx context.Context, output io.Writer, jobs []workspacetools.DetachedJob) {
 	if len(jobs) == 0 {
 		return
 	}
-	fmt.Fprintln(output, "Still running in the background:")
+	var text strings.Builder
+	text.WriteString("Still running in the background:\n")
 	for _, job := range jobs {
 		limit := "no time limit"
 		if job.Timeout > 0 {
 			limit = job.Remaining.Round(time.Second).String() + " left"
 		}
-		fmt.Fprintf(output, "  %s  %s  (%s)\n", job.ID, ui.TerminalText(output, job.Command), limit)
+		fmt.Fprintf(&text, "  %s  %s  (%s)\n", job.ID, ui.TerminalText(output, job.Command), limit)
 	}
+	_ = writeContext(ctx, output, []byte(text.String()))
 }
 
 // writeResumeHint prints nothing for sessions Skot cannot address, such as an
 // external journal opened with -journal.
-func writeResumeHint(output io.Writer, id string) {
+func writeResumeHint(ctx context.Context, output io.Writer, id string) {
 	if id == "" {
 		return
 	}
-	fmt.Fprintf(output, "Resume with: sk resume %s\n", id)
+	_ = writeContext(ctx, output, []byte(fmt.Sprintf("Resume with: sk resume %s\n", id)))
 }
 
 func parseInvocation(args []string, explicitPrompt bool) cliInvocation {
@@ -390,13 +397,16 @@ func writeCLIUsage(flags *flag.FlagSet) {
 	flags.PrintDefaults()
 }
 
-func readPrompt(args []string, stdin io.Reader) (string, error) {
+func readPrompt(ctx context.Context, args []string, stdin io.Reader) (string, error) {
 	if len(args) != 0 {
 		prompt := strings.TrimSpace(strings.Join(args, " "))
 		if prompt == "" {
 			return "", errors.New("prompt is empty")
 		}
 		return prompt, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	if file, ok := stdin.(*os.File); ok {
 		info, err := file.Stat()
@@ -407,18 +417,78 @@ func readPrompt(args []string, stdin io.Reader) (string, error) {
 			return "", errors.New("prompt is required when the interactive screen is unavailable")
 		}
 	}
-	data, err := io.ReadAll(io.LimitReader(stdin, productlimits.MaxPipedInputBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("read stdin: %w", err)
+	type readResult struct {
+		data []byte
+		err  error
 	}
-	if len(data) > productlimits.MaxPipedInputBytes {
+	done := make(chan readResult, 1)
+	go func() {
+		data, err := io.ReadAll(io.LimitReader(stdin, productlimits.MaxPipedInputBytes+1))
+		done <- readResult{data: data, err: err}
+	}()
+	var result readResult
+	select {
+	case result = <-done:
+	case <-ctx.Done():
+		if deadliner, ok := stdin.(interface{ SetReadDeadline(time.Time) error }); ok {
+			_ = deadliner.SetReadDeadline(time.Now())
+		}
+		return "", ctx.Err()
+	}
+	if result.err != nil {
+		return "", fmt.Errorf("read stdin: %w", result.err)
+	}
+	if len(result.data) > productlimits.MaxPipedInputBytes {
 		return "", fmt.Errorf("stdin exceeds %d bytes", productlimits.MaxPipedInputBytes)
 	}
-	prompt := strings.TrimSpace(string(data))
+	prompt := strings.TrimSpace(string(result.data))
 	if prompt == "" {
 		return "", errors.New("stdin is empty")
 	}
 	return prompt, nil
+}
+
+// finalWriteGrace bounds post-cancellation writes (such as a cancelled JSON
+// summary or final stderr diagnostics) so a live consumer still receives them
+// while a full, unread pipe cannot hang exit.
+const finalWriteGrace = 250 * time.Millisecond
+
+func writeContext(ctx context.Context, output io.Writer, data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	writeCtx := ctx
+	cancel := func() {}
+	if ctx.Err() != nil {
+		writeCtx, cancel = context.WithTimeout(context.Background(), finalWriteGrace)
+	}
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		remaining := data
+		for len(remaining) > 0 {
+			written, err := output.Write(remaining)
+			if err != nil {
+				done <- err
+				return
+			}
+			if written <= 0 {
+				done <- io.ErrShortWrite
+				return
+			}
+			remaining = remaining[written:]
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-writeCtx.Done():
+		if deadliner, ok := output.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			_ = deadliner.SetWriteDeadline(time.Now())
+		}
+		return writeCtx.Err()
+	}
 }
 
 func loadPromptFile(path, setting string) (string, error) {
@@ -437,11 +507,15 @@ func loadPromptFile(path, setting string) (string, error) {
 	return prompt, nil
 }
 
-func verboseEmitter(enabled bool, output io.Writer) agent.EmitFunc {
+func verboseEmitter(ctx context.Context, enabled bool, output io.Writer) agent.EmitFunc {
 	if !enabled {
 		return nil
 	}
+	var stopped atomic.Bool
 	return func(event agent.Event) {
+		if stopped.Load() {
+			return
+		}
 		var text string
 		switch event.Kind {
 		case agent.EventModelAttemptStarted:
@@ -468,7 +542,9 @@ func verboseEmitter(enabled bool, output io.Writer) agent.EmitFunc {
 			}
 		}
 		if text != "" {
-			fmt.Fprint(output, ui.TerminalText(output, text))
+			if err := writeContext(ctx, output, []byte(ui.TerminalText(output, text))); err != nil {
+				stopped.Store(true)
+			}
 		}
 	}
 }

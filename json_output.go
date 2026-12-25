@@ -45,7 +45,7 @@ type jsonRunMetadata struct {
 	ModelAttempts    int
 }
 
-func writeJSONResult(output io.Writer, run agent.RunResult, usage model.TokenCounts, sessionID string, metadata jsonRunMetadata, runErr error) error {
+func writeJSONResult(ctx context.Context, output io.Writer, run agent.RunResult, usage model.TokenCounts, sessionID string, metadata jsonRunMetadata, runErr error) error {
 	result := jsonResult{
 		Version:          jsonResultVersion,
 		Accounting:       metadata.Accounting,
@@ -78,12 +78,5 @@ func writeJSONResult(output io.Writer, run agent.RunResult, usage model.TokenCou
 		return err
 	}
 	encoded = append(encoded, '\n')
-	written, err := output.Write(encoded)
-	if err != nil {
-		return err
-	}
-	if written != len(encoded) {
-		return io.ErrShortWrite
-	}
-	return nil
+	return writeContext(ctx, output, encoded)
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -135,6 +136,11 @@ type childSupervisor struct {
 	change              chan struct{}
 	lifetime            context.Context
 	cancel              context.CancelFunc
+
+	// A host's LoadInstructions callback can query running children while
+	// startup holds mu. Publish only accepted runs, in launch order.
+	runsMu  sync.Mutex
+	running map[string][]ChildAgentRun
 }
 
 func newChildSupervisor(home string, registry *modelconfig.Registry, configuredModels ...[]string) (*childSupervisor, error) {
@@ -159,7 +165,8 @@ func newChildSupervisor(home string, registry *modelconfig.Registry, configuredM
 	return &childSupervisor{
 		home: home, allowedModels: allowed,
 		children: make(map[string]map[string]*childAgent), loaded: make(map[string]bool),
-		change: make(chan struct{}), lifetime: lifetime, cancel: cancel,
+		running: make(map[string][]ChildAgentRun),
+		change:  make(chan struct{}), lifetime: lifetime, cancel: cancel,
 	}, nil
 }
 
@@ -442,7 +449,7 @@ func (supervisor *childSupervisor) start(ctx context.Context, parentID, prompt, 
 	if len(group) >= maxChildrenPerParent {
 		return nil, fmt.Errorf("child agent limit reached (%d per session)", maxChildrenPerParent)
 	}
-	if activeChildren(group) >= maxActiveChildren {
+	if supervisor.activeLimitReached(parentID) {
 		return nil, fmt.Errorf("active child agent limit reached (%d)", maxActiveChildren)
 	}
 	model, effort, err := supervisor.childModelLocked(requestedModel)
@@ -460,7 +467,7 @@ func (supervisor *childSupervisor) start(ctx context.Context, parentID, prompt, 
 		return nil, errors.Join(err, cancelAndDiscardNewChild(child))
 	}
 	group[child.metadata.AgentID] = child
-	supervisor.signalLocked()
+	supervisor.publishRunLocked(child)
 	return child, nil
 }
 
@@ -480,7 +487,7 @@ func (supervisor *childSupervisor) send(ctx context.Context, parentID, childID, 
 	if !exists {
 		return nil, fmt.Errorf("unknown child agent %q", childID)
 	}
-	if activeChildren(supervisor.children[parentID]) >= maxActiveChildren {
+	if supervisor.activeLimitReached(parentID) {
 		child.mu.Lock()
 		alreadyRunning := child.running
 		child.mu.Unlock()
@@ -491,7 +498,7 @@ func (supervisor *childSupervisor) send(ctx context.Context, parentID, childID, 
 	if err := supervisor.launchLocked(child, agent.Input{Text: prompt, ReadOnlyPaths: agent.ToolReadOnlyPaths(ctx)}); err != nil {
 		return nil, err
 	}
-	supervisor.signalLocked()
+	supervisor.publishRunLocked(child)
 	return child, nil
 }
 
@@ -614,6 +621,7 @@ func (supervisor *childSupervisor) launchLocked(child *childAgent, input agent.I
 		}
 		child.running = false
 		child.cancel = nil
+		supervisor.removeRun(child.metadata.ParentSessionID, child.metadata.AgentID)
 		close(done)
 		child.mu.Unlock()
 		if runErr != nil {
@@ -997,16 +1005,44 @@ func assistantReply(items []modelapi.Item) string {
 	return strings.Join(parts, "\n")
 }
 
-func activeChildren(group map[string]*childAgent) int {
-	active := 0
-	for _, child := range group {
-		child.mu.Lock()
-		if child.running {
-			active++
-		}
-		child.mu.Unlock()
+func (supervisor *childSupervisor) publishRunLocked(child *childAgent) {
+	child.mu.Lock()
+	// A short run can finish before start publishes the child directory.
+	if child.running {
+		parentID := child.metadata.ParentSessionID
+		run := child.runs[len(child.runs)-1]
+		supervisor.runsMu.Lock()
+		supervisor.running[parentID] = append(supervisor.running[parentID], ChildAgentRun{
+			AgentID: child.metadata.AgentID, RunID: run.RunID,
+			Model: child.metadata.Model, StartedAt: run.StartedAt,
+		})
+		supervisor.runsMu.Unlock()
 	}
-	return active
+	child.mu.Unlock()
+	supervisor.signalLocked()
+}
+
+func (supervisor *childSupervisor) removeRun(parentID, agentID string) {
+	supervisor.runsMu.Lock()
+	defer supervisor.runsMu.Unlock()
+	runs := slices.DeleteFunc(supervisor.running[parentID], func(run ChildAgentRun) bool { return run.AgentID == agentID })
+	if len(runs) == 0 {
+		delete(supervisor.running, parentID)
+	} else {
+		supervisor.running[parentID] = runs
+	}
+}
+
+func (supervisor *childSupervisor) activeLimitReached(parentID string) bool {
+	supervisor.runsMu.Lock()
+	defer supervisor.runsMu.Unlock()
+	return len(supervisor.running[parentID]) >= maxActiveChildren
+}
+
+func (supervisor *childSupervisor) Running(parentID string) []ChildAgentRun {
+	supervisor.runsMu.Lock()
+	defer supervisor.runsMu.Unlock()
+	return slices.Clone(supervisor.running[parentID])
 }
 
 func (supervisor *childSupervisor) HasChildren(parentID string) bool {

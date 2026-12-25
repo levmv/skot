@@ -556,6 +556,20 @@ func (application *Application) updateCredential(ctx context.Context, provider s
 	return nil
 }
 
+// RunningChildAgents returns the current session's active child runs, oldest first.
+// A child can keep running after [Application.Run] returns. [Application.Close]
+// cancels any remaining runs.
+func (application *Application) RunningChildAgents() []ChildAgentRun {
+	application.mu.RLock()
+	current := application.state.session
+	children := application.state.children
+	application.mu.RUnlock()
+	if current == nil || current.runtime == nil || children == nil {
+		return nil
+	}
+	return children.Running(current.runtime.CurrentSessionID())
+}
+
 // RunningDetachedJobs reports work in the current session that keeps running
 // after Skot exits.
 func (application *Application) RunningDetachedJobs() []workspacetools.DetachedJob {

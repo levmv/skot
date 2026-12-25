@@ -169,6 +169,15 @@ type ModelChoice struct {
 	UnavailableReason      string
 }
 
+// ChildAgentRun describes an active child agent run. A follow-up keeps the
+// same AgentID and gets a new RunID.
+type ChildAgentRun struct {
+	AgentID   string
+	RunID     string
+	Model     string
+	StartedAt time.Time
+}
+
 type SessionSummary struct {
 	ID        string
 	Workspace string

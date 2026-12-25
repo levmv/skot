@@ -172,9 +172,12 @@ func TestChildInstructionsCanObserveApplicationDuringFilesystemChange(t *testing
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
-			// A host loader may inspect application settings while assembling
+			// A host loader may inspect application state while assembling
 			// the prompt, including when a child is starting.
 			_ = application.CurrentScope()
+			if running := application.RunningChildAgents(); len(running) != 0 {
+				return "", fmt.Errorf("child visible before its run started: %v", running)
+			}
 		}
 		return base, nil
 	}
@@ -266,10 +269,28 @@ func TestChildAgentSupervisorRunsInParallelAndAppliesBackpressure(t *testing.T) 
 	t.Cleanup(func() { _ = application.Close() })
 	parentID := application.SessionID()
 	tool := childTestTool(t, application)
-	ids := make([]string, 0, maxActiveChildren)
-	for index := range maxActiveChildren {
-		output := runChildTestTool(t, tool, parentID, childToolArgs{Action: "start", Prompt: fmt.Sprintf("parallel-%d", index)})
-		ids = append(ids, strings.Fields(output.Content.Text())[1])
+	launch := func(args childToolArgs) childSnapshot {
+		t.Helper()
+		output := runChildTestTool(t, tool, parentID, args)
+		var snapshot childSnapshot
+		if err := json.Unmarshal(output.Details[0].Data, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+
+	// Continue the oldest agent last so run order differs from creation order.
+	first := launch(childToolArgs{Action: "start", Prompt: "first"})
+	runChildTestTool(t, tool, parentID, childToolArgs{Action: "check", Wait: "all"})
+	launches := make([]childSnapshot, maxActiveChildren)
+	ids := make([]string, maxActiveChildren)
+	for index := range launches {
+		args := childToolArgs{Action: "start", Prompt: fmt.Sprintf("parallel-%d", index)}
+		if index == maxActiveChildren-1 {
+			args.Action, args.ID = "send", first.AgentID
+		}
+		launches[index] = launch(args)
+		ids[index] = launches[index].AgentID
 	}
 
 	deadline := time.NewTimer(5 * time.Second)
@@ -283,11 +304,28 @@ func TestChildAgentSupervisorRunsInParallelAndAppliesBackpressure(t *testing.T) 
 			t.Fatalf("only %d child requests started in parallel", len(seen))
 		}
 	}
+	running := application.RunningChildAgents()
+	if len(running) != len(launches) {
+		t.Fatalf("running children = %v, want %d", running, len(launches))
+	}
+	for index, run := range running {
+		want := launches[index]
+		if run.AgentID != want.AgentID || run.Model != "deepseek/child-test" ||
+			run.RunID == "" || run.RunID != want.RunID || run.StartedAt.IsZero() || !run.StartedAt.Equal(want.StartedAt) {
+			t.Fatalf("running child %d = %+v, launch = %+v", index, run, want)
+		}
+	}
+	if last := running[len(running)-1]; last.AgentID != first.AgentID || last.RunID == first.RunID {
+		t.Fatalf("follow-up = %+v, first run = %+v", last, first)
+	}
 	if _, err := tool.Run(agent.WithToolSessionID(context.Background(), parentID), `{"action":"start","prompt":"overflow"}`); err == nil || !strings.Contains(err.Error(), "active child agent limit") {
 		t.Fatalf("backpressure error = %v", err)
 	}
 	close(release)
 	checked := runChildTestTool(t, tool, parentID, childToolArgs{Action: "check", IDs: ids, Wait: "all"})
+	if running := application.RunningChildAgents(); len(running) != 0 {
+		t.Fatalf("still running after wait = %v", running)
+	}
 	for index := range maxActiveChildren {
 		if !strings.Contains(checked.Content.Text(), fmt.Sprintf("done: parallel-%d", index)) {
 			t.Fatalf("parallel results = %q", checked.Content.Text())
@@ -676,6 +714,9 @@ func TestOneShotParentIsRetainedWhenItStartsChildAgent(t *testing.T) {
 	case <-childStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("child request did not start")
+	}
+	if running := application.RunningChildAgents(); len(running) != 1 {
+		t.Fatalf("running children after parent returned = %v, want one", running)
 	}
 	close(releaseChild)
 	if err := application.Close(); err != nil {

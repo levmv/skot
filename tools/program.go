@@ -543,7 +543,8 @@ func (manager *ProcessManager) programLaunchFailure(job *processJob) string {
 	}
 	var stderr processOutput
 	if state.supervised {
-		stderr = readDurableTail(filepath.Join(job.jobDir, jobStderrFile), processFailureTailSize)
+		_, stderrDiscarded := manager.durableStreamDiscarded(job)
+		stderr = readDurableTail(filepath.Join(job.jobDir, jobStderrFile), processFailureTailSize, stderrDiscarded > 0)
 		if stderr.readErr != nil {
 			// The ordinary output read reports this separately from launch errors.
 			return ""

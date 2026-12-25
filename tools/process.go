@@ -1485,10 +1485,34 @@ func (buffer *jobBuffer) snapshot(limit int) processOutput {
 			data = append(data, buffer.data[:read-first]...)
 		}
 	}
-	if !utf8.Valid(data) {
-		data = []byte(strings.ToValidUTF8(string(data), "�"))
+	truncated := read < len(buffer.data) || buffer.discarded > 0
+	data = sanitizeProcessTail(data, truncated)
+	return processOutput{data: data, truncated: truncated}
+}
+
+func trimLeadingUTF8Continuation(data []byte) []byte {
+	// Drop orphaned leading UTF-8 continuation bytes left by an arbitrary
+	// byte-offset tail cut so a split character does not become U+FFFD.
+	dropped := 0
+	for dropped < len(data) && dropped < utf8.UTFMax-1 && !utf8.RuneStart(data[dropped]) {
+		dropped++
 	}
-	return processOutput{data: data, truncated: read < len(buffer.data) || buffer.discarded > 0}
+	return data[dropped:]
+}
+
+func sanitizeProcessTail(data []byte, truncated bool) []byte {
+	if truncated {
+		data = trimLeadingUTF8Continuation(data)
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		// Replace NUL visibly rather than deleting it so NUL-delimited output
+		// (for example find -print0 or git ls-files -z) does not fuse entries.
+		data = bytes.ReplaceAll(data, []byte{0}, []byte(`\x00`))
+	}
+	if !utf8.Valid(data) {
+		data = []byte(strings.ToValidUTF8(string(data), "\uFFFD"))
+	}
+	return data
 }
 
 func (buffer *jobBuffer) stats() (stored, discarded int64) {

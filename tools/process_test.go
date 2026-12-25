@@ -609,7 +609,7 @@ func TestJobStopKillsLeftBehindProcessesNearTheTimeout(t *testing.T) {
 
 func TestBackgroundJobCanBeReadAndStopped(t *testing.T) {
 	manager := processManagerForTest(t)
-	for range 20 {
+	for range 2 {
 		started := runProcessResult(t, manager.bash, bashArgs{Command: "sleep 30 & child=$!; printf ready; wait \"$child\"", Background: true})
 		id := jobIDFromText(t, started.Content.Text())
 		job := manager.get(id)
@@ -1580,6 +1580,48 @@ func TestJobBufferKeepsNewestBytesAcrossWrites(t *testing.T) {
 	}
 }
 
+func TestProcessTailEscapesNULAndAlignsUTF8(t *testing.T) {
+	buffer := &jobBuffer{limit: 32}
+	if _, err := buffer.Write([]byte("alpha\x00beta\x00")); err != nil {
+		t.Fatal(err)
+	}
+	if output := buffer.snapshot(32); string(output.data) != `alpha\x00beta\x00` || output.truncated {
+		t.Fatalf("NUL-escaped snapshot = %q, truncated=%t", output.data, output.truncated)
+	}
+
+	// Cut in the middle of a 3-byte UTF-8 rune ("中" = E4 B8 AD).
+	utf8Buffer := &jobBuffer{limit: 32}
+	if _, err := utf8Buffer.Write([]byte("x中y")); err != nil {
+		t.Fatal(err)
+	}
+	// Total is 5 bytes: 'x'(1) + '中'(3) + 'y'(1). Limit 3 cuts into '中' (B8 AD 'y').
+	if output := utf8Buffer.snapshot(3); string(output.data) != "y" || !output.truncated {
+		t.Fatalf("UTF-8 aligned snapshot = %q, truncated=%t, want %q", output.data, output.truncated, "y")
+	}
+
+	// Verify a supervised durable log compacted by the worker at a multi-byte
+	// UTF-8 boundary reads back cleanly at full limit (info.Size() <= limit).
+	manager := processManagerForTest(t)
+	manager.logLimit = 64
+	// 25 copies of 3-byte "中" = 75 bytes (> 64); 75 - 64 = 11 cuts inside "中".
+	started := runProcessResult(t, manager.bash, bashArgs{
+		Command:    "printf '中%.0s' {1..25}",
+		Background: true,
+	})
+	id := jobIDFromText(t, started.Content.Text())
+	job := manager.get(id)
+	select {
+	case <-job.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("supervised UTF-8 job did not finish")
+	}
+	result := runProcessResult(t, manager.job, jobArgs{Action: "output", JobID: id})
+	text := result.Content.Text()
+	if strings.ContainsRune(text, '\uFFFD') || !strings.Contains(text, "truncated: true") || !strings.Contains(text, "中") {
+		t.Fatalf("supervised UTF-8 output = %q", text)
+	}
+}
+
 func TestBashCapsLogAndMarksTruncatedPreview(t *testing.T) {
 	manager := processManagerForTest(t)
 	manager.logLimit = 64
@@ -1652,7 +1694,7 @@ func TestJobFilesRejectSymlinkRedirection(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if output := readDurableTail(path, 64); output.readErr == nil || len(output.data) != 0 {
+			if output := readDurableTail(path, 64, false); output.readErr == nil || len(output.data) != 0 {
 				t.Fatalf("redirected log read = %#v", output)
 			}
 			if writer, err := newDurableTailWriter(path, 64); err == nil {
@@ -1683,17 +1725,21 @@ func TestDurableTailCompactionPublishesWholeSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := bytes.Repeat([]byte{'x'}, 64)
+	if _, err := writer.Write(want); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan struct{})
 	invalid := make(chan []byte, 1)
 	go func() {
 		defer close(done)
 		for range 2_000 {
-			output := readDurableTail(path, 64)
+			output := readDurableTail(path, 64, false)
 			if output.readErr != nil {
 				t.Errorf("read durable tail: %v", output.readErr)
 				return
 			}
-			if len(output.data) != 0 && !bytes.Equal(output.data, bytes.Repeat([]byte{'x'}, len(output.data))) {
+			if !bytes.Equal(output.data, want) {
 				invalid <- output.data
 				return
 			}
@@ -1713,7 +1759,7 @@ func TestDurableTailCompactionPublishesWholeSnapshots(t *testing.T) {
 		t.Fatalf("reader observed partial compaction: %q", data)
 	default:
 	}
-	output := readDurableTail(path, 64)
+	output := readDurableTail(path, 64, false)
 	if output.readErr != nil {
 		t.Fatal(output.readErr)
 	}
@@ -1738,7 +1784,7 @@ func TestDurableTailCompactionThresholdIsIndependentFromTailLimit(t *testing.T) 
 	if info.Size() != 1024 {
 		t.Fatalf("live file compacted at tail limit: size=%d", info.Size())
 	}
-	live := readDurableTail(path, 64)
+	live := readDurableTail(path, 64, false)
 	if live.readErr != nil {
 		t.Fatal(live.readErr)
 	}

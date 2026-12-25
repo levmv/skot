@@ -275,6 +275,35 @@ func TestReadRejectsCorruptImage(t *testing.T) {
 	}
 }
 
+func TestReadTreatsBMTextAsUTF8AndRejectsRealBMP(t *testing.T) {
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "notes.txt"), "BM25 ranking algorithm\nsecond line\n")
+	// Minimal 1x1 24-bit BMP header (14-byte file header + 40-byte BITMAPINFOHEADER + 4-byte pixel row).
+	bmp := make([]byte, 58)
+	bmp[0], bmp[1] = 'B', 'M'
+	bmp[2] = 58
+	bmp[10] = 54
+	bmp[14] = 40
+	bmp[18] = 1
+	bmp[22] = 1
+	bmp[26] = 1
+	bmp[28] = 24
+	if err := os.WriteFile(filepath.Join(root, "sample.bmp"), bmp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tools, _, err := NewWorkspaceTools(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := mustRunTool(t, tools, "read", `{"path":"notes.txt"}`)
+	if !strings.Contains(text, "BM25 ranking algorithm") {
+		t.Fatalf("BM text read = %q", text)
+	}
+	if _, err := runTool(tools, "read", `{"path":"sample.bmp"}`); err == nil || !strings.Contains(err.Error(), `unsupported image format "image/bmp"`) {
+		t.Fatalf("real BMP error = %v", err)
+	}
+}
+
 func TestSearchToolsHonorIgnoresAndNeedNoExternalBinary(t *testing.T) {
 	root := t.TempDir()
 	mustWriteFile(t, filepath.Join(root, ".git", "secret.go"), "needle\n")
@@ -683,6 +712,35 @@ func TestEditAndWriteUseHashesAndAtomicReplacement(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(root, "new", "nested.txt"))
 	if err != nil || string(data) != "hello\n" {
 		t.Fatalf("written file = %q, error = %v", data, err)
+	}
+}
+
+func TestWriteAndEditRejectNULAndEditSizeLimit(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "note.txt")
+	mustWriteFile(t, path, "alpha\n")
+	tools, _, err := NewWorkspaceTools(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTool(tools, "write", `{"path":"nul.txt","content":"a\u0000b"}`); err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Fatalf("write with NUL error = %v", err)
+	}
+	if _, err := runTool(tools, "edit", `{"path":"note.txt","old_text":"alpha","new_text":"a\u0000b"}`); err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Fatalf("edit with NUL error = %v", err)
+	}
+
+	fullPath := filepath.Join(root, "full.txt")
+	fullContent := append(bytes.Repeat([]byte("a"), maxEditableFileSize-1), 'b')
+	if err := os.WriteFile(fullPath, fullContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTool(tools, "edit", `{"path":"full.txt","old_text":"b","new_text":"bb"}`); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized edit error = %v", err)
+	}
+	after, err := os.ReadFile(fullPath)
+	if err != nil || !bytes.Equal(after, fullContent) {
+		t.Fatalf("original file changed after rejected oversized edit: len=%d err=%v", len(after), err)
 	}
 }
 

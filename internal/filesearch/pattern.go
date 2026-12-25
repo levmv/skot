@@ -60,7 +60,10 @@ func compileDirectPattern(raw string) (*directPattern, error) {
 			)
 		}
 		expandedBytes += len(candidate)
-		patterns = append(patterns, matcherPattern{text: candidate, display: candidate})
+		patterns = append(patterns, matcherPattern{
+			text:    normalizeDirectCandidate(candidate),
+			display: candidate,
+		})
 	}
 	if patternErrs := matcher.addPatternList(patterns, "", ""); len(patternErrs) > 0 {
 		return nil, fmt.Errorf("filesearch: compile glob %q: %s", raw, patternErrs[0].message)
@@ -85,6 +88,25 @@ func (p *directPattern) matches(path string, isDir bool) bool {
 // force traversal through every ignored directory in the tree.
 func (p *directPattern) mayMatchDescendant(path string) bool {
 	return p.include && p.matcher.mayMatchDescendant(path)
+}
+
+// normalizeDirectCandidate maps leading "./" segments to root-anchored "/"
+// syntax so patterns like "./*.go" match at the search root without collapsing
+// into unanchored basename globs like "*.go".
+func normalizeDirectCandidate(pattern string) string {
+	trimmed := pattern
+	stripped := false
+	for strings.HasPrefix(trimmed, "./") {
+		trimmed = trimmed[2:]
+		stripped = true
+	}
+	if !stripped || trimmed == "" {
+		return pattern
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		return trimmed
+	}
+	return "/" + trimmed
 }
 
 func expandBraces(pattern string) ([]string, error) {

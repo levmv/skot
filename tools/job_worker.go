@@ -274,7 +274,7 @@ func (writer *durableTailWriter) Write(data []byte) (int, error) {
 		return original, nil
 	}
 	if int64(len(data)) >= writer.compactAt {
-		data = data[len(data)-int(writer.limit):]
+		data = trimLeadingUTF8Continuation(data[len(data)-int(writer.limit):])
 		if err := writer.replace(data); err != nil {
 			writer.noteWriteError(fmt.Errorf("replace durable output: %w", err))
 		}
@@ -318,7 +318,7 @@ func (writer *durableTailWriter) compact() error {
 			return err
 		}
 	}
-	return writer.replace(data)
+	return writer.replace(trimLeadingUTF8Continuation(data))
 }
 
 // replace publishes a compacted tail through rename. A concurrent reader then

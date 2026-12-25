@@ -349,6 +349,9 @@ func (workspace *workspace) edit(ctx context.Context, raw string) (agent.ToolOut
 	if !utf8.ValidString(args.OldText) || !utf8.ValidString(args.NewText) {
 		return agent.ToolOutput{}, errors.New("old_text and new_text must be valid UTF-8")
 	}
+	if strings.IndexByte(args.OldText, 0) >= 0 || strings.IndexByte(args.NewText, 0) >= 0 {
+		return agent.ToolOutput{}, errors.New("old_text and new_text must not contain NUL bytes")
+	}
 	policy := workspace.access.forCall(ctx)
 	abs, display, err := policy.resolveReadableFile(args.Path)
 	if err != nil {
@@ -370,6 +373,9 @@ func (workspace *workspace) edit(ctx context.Context, raw string) (agent.ToolOut
 		return agent.ToolOutput{}, err
 	}
 	updated := bytes.Replace(old, []byte(args.OldText), []byte(args.NewText), 1)
+	if len(updated) > maxEditableFileSize {
+		return agent.ToolOutput{}, fmt.Errorf("edited file exceeds %d-byte limit", maxEditableFileSize)
+	}
 	info, err := os.Stat(abs)
 	if err != nil {
 		return agent.ToolOutput{}, err
@@ -400,6 +406,9 @@ func (workspace *workspace) write(ctx context.Context, raw string) (agent.ToolOu
 	}
 	if !utf8.ValidString(args.Content) {
 		return agent.ToolOutput{}, errors.New("content must be valid UTF-8")
+	}
+	if strings.IndexByte(args.Content, 0) >= 0 {
+		return agent.ToolOutput{}, errors.New("content must not contain NUL bytes")
 	}
 	if len(args.Content) > maxEditableFileSize {
 		return agent.ToolOutput{}, fmt.Errorf("content exceeds %d-byte write limit", maxEditableFileSize)

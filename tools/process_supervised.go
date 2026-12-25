@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	productlimits "github.com/levmv/skot/internal/limits"
 	"github.com/levmv/skot/internal/privatefs"
@@ -498,7 +497,7 @@ func (manager *ProcessManager) deriveAbandoned(job *processJob, reason string) {
 
 func abandonedReasonWithWorkerLog(jobDir, reason string) string {
 	reason = strings.TrimSpace(reason)
-	diagnostic := readDurableTail(filepath.Join(jobDir, jobWorkerLogFile), jobWorkerDiagnosticTailSize)
+	diagnostic := readDurableTail(filepath.Join(jobDir, jobWorkerLogFile), jobWorkerDiagnosticTailSize, false)
 	if diagnostic.readErr != nil {
 		detail := fmt.Sprintf("read worker log: %v", diagnostic.readErr)
 		if reason == "" {
@@ -557,8 +556,9 @@ func removeSettledJobState(job *processJob) (bool, error) {
 
 func (manager *ProcessManager) durableJobOutput(job *processJob, limit int) processOutput {
 	state := job.snapshot()
-	read := func(name, stream string) processOutput {
-		output := readDurableTail(filepath.Join(job.jobDir, name), limit)
+	stdoutDiscarded, stderrDiscarded := manager.durableStreamDiscarded(job)
+	read := func(name, stream string, priorDiscarded bool) processOutput {
+		output := readDurableTail(filepath.Join(job.jobDir, name), limit, priorDiscarded)
 		// A worker may not have created its logs yet, or may have failed before
 		// creating them. Missing logs in those states do not establish output loss.
 		if errors.Is(output.readErr, os.ErrNotExist) && (state.status == ProcessRunning || state.status == ProcessNotStarted || state.status == ProcessAbandoned) {
@@ -569,16 +569,14 @@ func (manager *ProcessManager) durableJobOutput(job *processJob, limit int) proc
 		}
 		return output
 	}
-	stdout := read(jobStdoutFile, "stdout")
-	_, discarded := manager.durableJobStats(job)
-	stdout.truncated = stdout.truncated || discarded > 0
+	stdout := read(jobStdoutFile, "stdout", stdoutDiscarded > 0)
 	if !state.separateStderr {
 		return stdout
 	}
-	return combineStreams(stdout, read(jobStderrFile, "stderr"))
+	return combineStreams(stdout, read(jobStderrFile, "stderr", stderrDiscarded > 0))
 }
 
-func readDurableTail(path string, limit int) processOutput {
+func readDurableTail(path string, limit int, priorDiscarded bool) processOutput {
 	file, err := openJobFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return processOutput{readErr: err}
@@ -604,10 +602,17 @@ func readDurableTail(path string, limit int) processOutput {
 		}
 		data = data[:read]
 	}
-	if !utf8.Valid(data) {
-		data = []byte(strings.ToValidUTF8(string(data), "�"))
+	truncated := start > 0 || priorDiscarded
+	data = sanitizeProcessTail(data, truncated)
+	return processOutput{data: data, truncated: truncated, readErr: err}
+}
+
+func (manager *ProcessManager) durableStreamDiscarded(job *processJob) (stdoutDiscarded, stderrDiscarded int64) {
+	result, terminal, err := readJobTerminalResult(job.jobDir, job.id)
+	if err == nil && terminal {
+		return result.StdoutDiscarded, result.StderrDiscarded
 	}
-	return processOutput{data: data, truncated: start > 0, readErr: err}
+	return 0, 0
 }
 
 func (manager *ProcessManager) durableJobStats(job *processJob) (stored, discarded int64) {

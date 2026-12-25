@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,6 +36,12 @@ func readImageFile(ctx context.Context, path, display string) (output agent.Tool
 	}
 	mediaType := strings.TrimSpace(strings.SplitN(http.DetectContentType(sniff[:count]), ";", 2)[0])
 	if mediaType != "image/png" && mediaType != "image/jpeg" && mediaType != "image/gif" && mediaType != "image/webp" {
+		// http.DetectContentType matches any file beginning with ASCII "BM" as
+		// image/bmp; verify the BMP/DIB header so plain text like "BM25..." falls
+		// through to the UTF-8 reader.
+		if mediaType == "image/bmp" && !isBMPHeader(sniff[:count]) {
+			return agent.ToolOutput{}, false, nil
+		}
 		if strings.HasPrefix(mediaType, "image/") {
 			return agent.ToolOutput{}, true, fmt.Errorf("unsupported image format %q; read supports PNG, JPEG, GIF, and WebP", mediaType)
 		}
@@ -63,4 +70,18 @@ func readImageFile(ctx context.Context, path, display string) (output agent.Tool
 		display, digest, prepared.Image.MediaType, prepared.SourceWidth, prepared.SourceHeight, prepared.Image.Width, prepared.Image.Height,
 	)
 	return agent.ToolOutput{Content: model.ImageToolContent(metadata, prepared.Image)}, true, nil
+}
+
+func isBMPHeader(data []byte) bool {
+	if len(data) < 26 || data[0] != 'B' || data[1] != 'M' {
+		return false
+	}
+	pixelOffset := binary.LittleEndian.Uint32(data[10:14])
+	dibSize := binary.LittleEndian.Uint32(data[14:18])
+	switch dibSize {
+	case 12, 40, 52, 56, 64, 108, 124:
+		return pixelOffset >= 14+dibSize
+	default:
+		return false
+	}
 }

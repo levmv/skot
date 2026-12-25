@@ -833,6 +833,38 @@ func TestExpandBracesSkipsClosingBracketAtStartOfClass(t *testing.T) {
 	}
 }
 
+func TestFilesLeadingDotSlashPreservesRootAnchoring(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "root.go", "package root\n")
+	writeTestFile(t, root, "sub/nested.go", "package sub\n")
+	writeTestFile(t, root, "sub/deep/more.go", "package deep\n")
+	writeTestFile(t, root, "other/skip.go", "package other\n")
+
+	searcher, err := New(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		glob string
+		want []string
+	}{
+		{name: "root anchored dot-slash", glob: "./*.go", want: []string{"root.go"}},
+		{name: "repeated dot-slash", glob: "././*.go", want: []string{"root.go"}},
+		{name: "recursive dot-slash", glob: "./**/*.go", want: []string{"other/skip.go", "root.go", "sub/deep/more.go", "sub/nested.go"}},
+		{name: "subdir dot-slash", glob: "./sub/*.go", want: []string{"sub/nested.go"}},
+		{name: "negated dot-slash", glob: "!./*.go", want: []string{"other/skip.go", "sub/deep/more.go", "sub/nested.go"}},
+		{name: "brace with dot-slash", glob: "{./,sub/}*.go", want: []string{"root.go", "sub/nested.go"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := collectFiles(t, searcher, FilesQuery{Glob: test.glob}); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("Files(%q) = %q, want %q", test.glob, got, test.want)
+			}
+		})
+	}
+}
+
 func collectFiles(t *testing.T, searcher *Searcher, query FilesQuery) []string {
 	t.Helper()
 	var paths []string

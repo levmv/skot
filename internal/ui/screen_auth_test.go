@@ -366,8 +366,7 @@ func TestModelPickerPlacesDefaultEffortMidLadderAndClampsAtBothEnds(t *testing.T
 	if got := model.picker.items[0].efforts; strings.Join(got, ",") != "low,,high,max" {
 		t.Fatalf("effort ladder = %#v", got)
 	}
-	// A route the session is not on starts at the default, which is no longer
-	// the first rung.
+	// A model without a saved choice starts at the provider default.
 	if got := selectedModelEffort(model.picker.items[1]); got != "" {
 		t.Fatalf("effort of an unselected route = %q", got)
 	}
@@ -401,11 +400,15 @@ func TestModelPickerPlacesDefaultEffortMidLadderAndClampsAtBothEnds(t *testing.T
 	}
 }
 
-func TestModelPickerPreservesCurrentEffortOutsideSuggestions(t *testing.T) {
+func TestModelPickerPreservesLiveEffortAndRestoresAvailableChoices(t *testing.T) {
 	fake := &fakeAgent{
 		model: "openai/future-model", reasoningEffort: "provider-level",
-		knownModels: []string{"openai/other-model"},
-		providers:   []ProviderStatus{{Name: "openai", Source: "auth store"}},
+		modelChoices: []ModelChoice{
+			{URI: "openai/future-model", ReasoningEfforts: []string{"", "high"}},
+			{URI: "openai/other-model", ReasoningEfforts: []string{"", "low", "high"}, SavedEffort: "max"},
+			{URI: "openai/previous-model", ReasoningEfforts: []string{"", "low", "high"}, SavedEffort: "high"},
+		},
+		providers: []ProviderStatus{{Name: "openai", Source: "auth store"}},
 	}
 	model := testScreenModel(t, fake)
 	model.resize(120, 24)
@@ -414,7 +417,10 @@ func TestModelPickerPreservesCurrentEffortOutsideSuggestions(t *testing.T) {
 		t.Fatal("opening picker lost the current effort")
 	}
 	if selectedModelEffort(model.picker.items[1]) != "" {
-		t.Fatal("current effort leaked to another model")
+		t.Fatal("a discontinued effort should fall back to the provider default")
+	}
+	if selectedModelEffort(model.picker.items[2]) != "high" {
+		t.Fatal("opening picker lost the previous model's effort")
 	}
 	if rendered := strings.Join(model.renderPicker(), "\n"); !strings.Contains(rendered, "provider-level") {
 		t.Fatalf("current effort is not visible: %s", rendered)

@@ -1447,6 +1447,14 @@ func TestApplicationBuildsAndPersistsSelectedModel(t *testing.T) {
 	if err != nil || stored.Workspace.Model != "deepseek/new-model" || stored.Workspace.ReasoningEffort == nil || *stored.Workspace.ReasoningEffort != "high" || application.CurrentModel() != "deepseek/new-model" || application.CurrentReasoningEffort() != "high" {
 		t.Fatalf("stored=%#v current=%q err=%v", stored, application.CurrentModel(), err)
 	}
+	if err := application.SwitchModel(t.Context(), DefaultModelURI, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(application.ModelChoices(), func(choice ModelChoice) bool {
+		return choice.URI == "deepseek/new-model" && choice.SavedEffort == "high"
+	}) {
+		t.Fatal("switching away lost the previous model's effort")
+	}
 }
 
 func TestApplicationBuildsAndPersistsUnknownModelContextWindow(t *testing.T) {

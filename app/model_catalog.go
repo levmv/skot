@@ -8,34 +8,16 @@ import (
 	"github.com/levmv/skot/internal/state"
 )
 
-// modelSelection is one known route together with metadata its last deliberate
-// selection carried. Zero values mean the route describes itself.
-type modelSelection struct {
-	URI           string
-	API           string
-	ContextWindow int
-}
-
-func knownModelSelections(store *state.InteractiveStore, current, currentAPI string, registry *modelconfig.Registry) []modelSelection {
-	var stored []modelSelection
+func knownModelSelections(store *state.InteractiveStore, current, currentAPI string, registry *modelconfig.Registry) []state.ModelPreference {
+	var settings state.InteractiveSettings
 	if store != nil {
-		if settings, err := store.Settings(); err == nil {
-			stored = append(stored, modelSelection{
-				URI: settings.Workspace.Model, API: settings.Workspace.ModelAPI,
-				ContextWindow: settings.Workspace.ContextWindow,
-			})
-			for _, selection := range settings.ModelHistory {
-				stored = append(stored, modelSelection{
-					URI: selection.Model, API: selection.ModelAPI, ContextWindow: selection.ContextWindow,
-				})
-			}
-		}
+		settings, _ = store.Settings()
 	}
-	selections := make([]modelSelection, 0, len(modelconfig.Catalog)+len(stored)+1)
+	selections := make([]state.ModelPreference, 0, len(modelconfig.Catalog)+len(settings.ModelHistory)+2)
 	seen := make(map[string]struct{}, cap(selections))
-	add := func(uri, api string, contextWindow int) {
-		uri = strings.TrimSpace(uri)
-		key := modelconfig.ModelKey(uri)
+	add := func(selection state.ModelPreference) {
+		selection.Model = strings.TrimSpace(selection.Model)
+		key := modelconfig.ModelKey(selection.Model)
 		if key == "" {
 			return
 		}
@@ -43,14 +25,19 @@ func knownModelSelections(store *state.InteractiveStore, current, currentAPI str
 			return
 		}
 		seen[key] = struct{}{}
-		selections = append(selections, modelSelection{URI: uri, API: api, ContextWindow: contextWindow})
+		selections = append(selections, selection)
 	}
-	add(current, currentAPI, 0)
-	for _, selection := range stored {
-		add(selection.URI, selection.API, selection.ContextWindow)
+	add(state.ModelPreference{Model: current, ModelAPI: currentAPI})
+	workspace := settings.Workspace
+	add(state.ModelPreference{
+		Model: workspace.Model, ReasoningEffort: workspace.ReasoningEffort,
+		ModelAPI: workspace.ModelAPI, ContextWindow: workspace.ContextWindow,
+	})
+	for _, selection := range settings.ModelHistory {
+		add(selection)
 	}
 	for _, spec := range registry.Models() {
-		add(spec.URI, "", 0)
+		add(state.ModelPreference{Model: spec.URI})
 	}
 	return selections
 }
@@ -58,9 +45,9 @@ func knownModelSelections(store *state.InteractiveStore, current, currentAPI str
 func modelChoices(store *state.InteractiveStore, current, currentAPI string, overrides modelconfig.Overrides) []ModelChoice {
 	choices := make([]ModelChoice, 0, len(modelconfig.Catalog)+4)
 	for _, selection := range knownModelSelections(store, current, currentAPI, overrides.Registry) {
-		uri := selection.URI
+		uri := selection.Model
 		declaration, _ := overrides.Registry.CatalogSpec(uri)
-		selected := overrides.WithSelection(uri, selection.API, selection.ContextWindow)
+		selected := overrides.WithSelection(uri, selection.ModelAPI, selection.ContextWindow)
 		explicitProtocol := selected.API != "" && overrides.API == ""
 		route, err := modelconfig.Resolve(uri, "", selected, modelconfig.Enrichment{})
 		if err != nil {
@@ -90,11 +77,16 @@ func modelChoices(store *state.InteractiveStore, current, currentAPI string, ove
 			})
 			continue
 		}
+		var savedEffort string
+		if selection.ReasoningEffort != nil {
+			savedEffort = *selection.ReasoningEffort
+		}
 		choices = append(choices, ModelChoice{
 			URI: uri, Name: declaration.Name, Protocol: string(route.API),
 			ProtocolExplicit: explicitProtocol,
 			ContextWindow:    route.ContextWindow, ContextWindowEstimated: route.ContextWindowEstimated,
 			ReasoningEfforts: append([]string(nil), route.ReasoningEfforts...),
+			SavedEffort:      savedEffort,
 		})
 	}
 	return choices

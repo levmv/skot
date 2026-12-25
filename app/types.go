@@ -164,6 +164,7 @@ type ModelChoice struct {
 	ContextWindow          int
 	ContextWindowEstimated bool
 	ReasoningEfforts       []string
+	SavedEffort            string // May no longer appear in ReasoningEfforts.
 	Unavailable            bool
 	UnavailableReason      string
 }

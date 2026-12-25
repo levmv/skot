@@ -32,9 +32,8 @@ func (m *screenModel) openModelPicker() {
 		model := choice.URI
 		status := credentials[modelProvider(model)]
 		efforts := orderedReasoningEfforts(choice.ReasoningEfforts)
-		// A route the session is not on starts at the provider default, which
-		// sits in the middle of the ladder rather than at its first rung.
-		selected := ""
+		// Only the live selection can introduce an effort outside the menu.
+		selected := choice.SavedEffort
 		if modelconfig.SameModelURI(model, current) {
 			selected = currentEffort
 			if !slices.Contains(efforts, selected) {

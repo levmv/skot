@@ -202,10 +202,10 @@ func TestActivateOpenRouterResponsesRouteUsesProtocolIndependentEnrichment(t *te
 	}
 }
 
-func knownModelURIList(selections []modelSelection) []string {
+func knownModelURIList(selections []state.ModelPreference) []string {
 	models := make([]string, 0, len(selections))
 	for _, selection := range selections {
-		models = append(models, selection.URI)
+		models = append(models, selection.Model)
 	}
 	return models
 }

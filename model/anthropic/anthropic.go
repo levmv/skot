@@ -274,8 +274,15 @@ func (backend *Backend) Complete(ctx context.Context, request modelapi.Request, 
 	if err != nil {
 		return modelapi.Response{}, err
 	}
-	if len(items) == 0 && !modelapi.IsIncompleteStopReason(stopReason) {
-		return modelapi.Response{}, errors.New("messages response returned no output items")
+	if !modelapi.IsIncompleteStopReason(stopReason) {
+		if len(items) == 0 {
+			return modelapi.Response{}, &modelapi.ProviderError{
+				Cause: modelapi.MarkProviderFailure(errors.New("messages response returned no output items")),
+			}
+		}
+		if !modelhttp.HasCompletedOutput(items) {
+			return modelapi.Response{}, modelhttp.EmptyOutputError(backend.provider)
+		}
 	}
 	return modelapi.Response{Items: items, StopReason: stopReason}, nil
 }

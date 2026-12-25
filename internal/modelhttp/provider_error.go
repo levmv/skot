@@ -40,7 +40,8 @@ type ProviderErrorEnvelope struct {
 	// Compatible gateways use unrelated metadata shapes, so keep the value raw.
 	// A nonempty string metadata.error_type takes precedence over Type.
 	Metadata jsontext.Value `json:"metadata,omitzero"`
-	// Google-compatible endpoints put typed google.rpc details here.
+	// Google-compatible endpoints put typed google.rpc details here;
+	// Anthropic uses an object carrying details.error_code.
 	Details jsontext.Value `json:"details,omitzero"`
 }
 
@@ -49,6 +50,22 @@ func (envelope *ProviderErrorEnvelope) messageText() string {
 		return ""
 	}
 	return strings.TrimSpace(envelope.Message)
+}
+
+func (envelope *ProviderErrorEnvelope) errorCode() string {
+	if envelope == nil {
+		return ""
+	}
+	if code := ErrorCode(envelope.Code); code != "" {
+		return code
+	}
+	var details struct {
+		ErrorCode string `json:"error_code,omitempty"`
+	}
+	if jsonv2.Unmarshal(envelope.Details, &details) == nil {
+		return strings.TrimSpace(details.ErrorCode)
+	}
+	return ""
 }
 
 func (envelope *ProviderErrorEnvelope) errorType() string {
@@ -72,15 +89,11 @@ func (envelope *ProviderErrorEnvelope) errorType() string {
 // NewProviderEnvelopeError converts an in-band provider error, which has no
 // HTTP status, into the same classified error used for HTTP responses.
 func NewProviderEnvelopeError(provider, model string, profile modelapi.ResponseProfile, envelope *ProviderErrorEnvelope) error {
-	code := ""
-	if envelope != nil {
-		code = ErrorCode(envelope.Code)
-	}
 	return NewProviderError(ProviderErrorDetails{
 		Provider:        provider,
 		Model:           model,
 		Message:         envelope.messageText(),
-		Code:            code,
+		Code:            envelope.errorCode(),
 		Type:            envelope.errorType(),
 		ResponseProfile: profile,
 	})
@@ -97,7 +110,7 @@ func DecodeProviderError(provider, model string, response *http.Response, body [
 	structured := jsonv2.Unmarshal(body, &envelope) == nil && envelope.Error != nil
 	if structured {
 		message = envelope.Error.messageText()
-		code = ErrorCode(envelope.Error.Code)
+		code = envelope.Error.errorCode()
 		errorType = envelope.Error.errorType()
 		retryAfter = max(retryAfter, GoogleRetryDelay(envelope.Error.Details))
 	}
@@ -112,6 +125,9 @@ func DecodeProviderError(provider, model string, response *http.Response, body [
 		Message: message, Code: code, Type: errorType,
 		RetryAfter: retryAfter,
 	})
+	if strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Should-Retry")), "false") {
+		classified.Retryable = false
+	}
 	if readErr != nil {
 		classified.Cause = fmt.Errorf("%w (read body: %w)", classified.Cause, readErr)
 	}
@@ -124,6 +140,33 @@ func UnsupportedCompletionReasonError(provider, reason string) error {
 		Cause: modelapi.MarkProviderFailure(fmt.Errorf(
 			"%s reported unsupported completion reason %q", strings.TrimSpace(provider), reason)),
 	}
+}
+
+// EmptyOutputError reports a non-retryable completed response that contained
+// no user-facing text or tool calls (for example, reasoning-only output).
+func EmptyOutputError(provider string) error {
+	target := strings.TrimSpace(provider)
+	if target == "" {
+		target = "provider"
+	}
+	return &modelapi.ProviderError{
+		Cause: modelapi.MarkProviderFailure(fmt.Errorf(
+			"%s completed without text or tool calls", target)),
+	}
+}
+
+// HasCompletedOutput reports whether items contain any non-empty assistant
+// text or tool call.
+func HasCompletedOutput(items []modelapi.Item) bool {
+	for _, item := range items {
+		if item.Kind == modelapi.ItemToolCall {
+			return true
+		}
+		if item.Kind == modelapi.ItemAssistantText && strings.TrimSpace(item.Text) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // NewProviderError classifies failures by HTTP status and structured code/type.
@@ -183,7 +226,9 @@ func classifyProviderError(status int, code, errorType string) modelapi.Provider
 		switch signal {
 		case "request_too_large", "context_length_exceeded":
 			return modelapi.ProviderErrorRequestTooLarge
-		case "insufficient_quota", "usage_limit_reached", "spend_limit_reached", "budget_reached", "billing_error":
+		case "insufficient_quota", "usage_limit_reached", "spend_limit_reached",
+			"enforced_spend_limit_reached", "api_key_spend_limit_exceeded",
+			"budget_reached", "billing_error":
 			return modelapi.ProviderErrorQuota
 		case "usage_not_included":
 			return modelapi.ProviderErrorSubscription

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -660,6 +662,20 @@ func (runtime *Runtime) acceptAndCommitResponse(ctx context.Context, live *state
 		}
 		return committedModelResponse{}, &responseAcceptanceError{err: err}
 	}
+	answer := responseText(accepted.Items)
+	if !incomplete {
+		if options.stripToolCalls {
+			if answer == "" {
+				return committedModelResponse{}, &responseAcceptanceError{
+					err: modelapi.MarkProviderFailure(errors.New("tool loop limit reached: final model response contained no answer")),
+				}
+			}
+		} else if answer == "" && len(responseToolCalls(accepted.Items)) == 0 {
+			return committedModelResponse{}, &responseAcceptanceError{
+				err: modelapi.MarkProviderFailure(errors.New("model completed without an answer or tool calls")),
+			}
+		}
+	}
 	if _, err := appendRecordAndApply(ctx, runtime.journal, live, RecordModelResponse, ModelResponseRecord{
 		AttemptID:        response.attemptID,
 		RunID:            runID,
@@ -675,7 +691,7 @@ func (runtime *Runtime) acceptAndCommitResponse(ctx context.Context, live *state
 		return committedModelResponse{}, err
 	}
 	return committedModelResponse{
-		response: accepted, answer: responseText(accepted.Items), incomplete: incomplete,
+		response: accepted, answer: answer, incomplete: incomplete,
 	}, nil
 }
 
@@ -1018,8 +1034,37 @@ func (runtime *Runtime) retryable(err error) bool {
 	if providerErr, ok := errors.AsType[*modelapi.ProviderError](err); ok {
 		return providerErr.Retryable
 	}
+	if isPermanentTLSError(err) {
+		return false
+	}
 	// Unclassified backend errors use the generic retryable default.
 	return !errors.Is(err, modelapi.ErrInvalidRequest)
+}
+
+func isPermanentTLSError(err error) bool {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.SystemRootsError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.InsecureAlgorithmError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.UnhandledCriticalExtension](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[x509.ConstraintViolationError](err)
+	return ok
 }
 
 func (runtime *Runtime) retryDelay(err error, attempt int) time.Duration {

@@ -189,8 +189,14 @@ func (backend *Backend) Complete(ctx context.Context, request modelapi.Request, 
 				text.WriteString(choice.Delta.Content)
 				emitModelEvent(emit, modelapi.EventTextDelta, choice.Delta.Content)
 			}
+			if choice.Delta.Refusal != "" {
+				text.WriteString(choice.Delta.Refusal)
+				emitModelEvent(emit, modelapi.EventTextDelta, choice.Delta.Refusal)
+			}
 			if err := calls.merge(choice.Delta.ToolCalls); err != nil {
-				return modelapi.Response{}, fmt.Errorf("decode %s tool calls: %w", backend.provider, err)
+				return modelapi.Response{}, &modelapi.ProviderError{
+					Cause: modelapi.MarkProviderFailure(fmt.Errorf("decode %s tool calls: %w", backend.provider, err)),
+				}
 			}
 		}
 	}
@@ -228,8 +234,15 @@ func (backend *Backend) Complete(ctx context.Context, request modelapi.Request, 
 	}
 	// Empty output is valid for an incomplete provider stop, which the runtime
 	// reports as an incomplete run rather than a transport failure.
-	if len(items) == 0 && !modelapi.IsIncompleteStopReason(stopReason) {
-		return modelapi.Response{}, errors.New("chat completion returned no output items")
+	if !modelapi.IsIncompleteStopReason(stopReason) {
+		if len(items) == 0 {
+			return modelapi.Response{}, &modelapi.ProviderError{
+				Cause: modelapi.MarkProviderFailure(errors.New("chat completion returned no output items")),
+			}
+		}
+		if !modelhttp.HasCompletedOutput(items) {
+			return modelapi.Response{}, modelhttp.EmptyOutputError(backend.provider)
+		}
 	}
 	return modelapi.Response{Items: items, StopReason: stopReason}, nil
 }

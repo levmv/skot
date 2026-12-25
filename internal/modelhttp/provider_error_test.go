@@ -168,6 +168,7 @@ func TestStructuredLimitSignalsOverrideGenericRequestType(t *testing.T) {
 		{name: "quota type", status: 429, errorType: "INSUFFICIENT_QUOTA", kind: model.ProviderErrorQuota},
 		{name: "usage limit", status: 429, code: "USAGE_LIMIT_REACHED", errorType: "invalid_request_error", kind: model.ProviderErrorQuota},
 		{name: "spend limit on 429", status: 429, code: "spend_limit_reached", errorType: "rate_limit_error", kind: model.ProviderErrorQuota},
+		{name: "api key spend limit on 429", status: 429, code: "api_key_spend_limit_exceeded", errorType: "rate_limit_error", kind: model.ProviderErrorQuota},
 		{name: "stream budget reached", code: "budget_reached", kind: model.ProviderErrorQuota},
 		{name: "stream billing error", errorType: "billing_error", kind: model.ProviderErrorQuota},
 		{name: "stream model not found", code: "model_not_found", kind: model.ProviderErrorRequest},
@@ -222,5 +223,36 @@ func TestDecodeProviderErrorUsesGoogleStatusFallback(t *testing.T) {
 	err = DecodeProviderError("gateway", "model", badReq, []byte(numericStatusBody), nil)
 	if err.Kind != model.ProviderErrorRequest || err.Type != "" || !strings.Contains(err.Error(), "bad") {
 		t.Fatalf("numeric status error = %#v", err)
+	}
+}
+
+func TestDecodeProviderErrorHandlesDetailsCodeAndShouldRetryHeader(t *testing.T) {
+	body := `{"type":"error","error":{"type":"rate_limit_error","message":"spend cap reached","details":{"error_code":"enforced_spend_limit_reached"}}}`
+	response := &http.Response{
+		Status: "429 Too Many Requests", StatusCode: http.StatusTooManyRequests,
+		Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)),
+	}
+	if err := DecodeProviderError("anthropic", "claude", response, []byte(body), nil); err.Kind != model.ProviderErrorQuota || err.Retryable || err.Code != "enforced_spend_limit_reached" {
+		t.Fatalf("HTTP details.error_code = %#v", err)
+	}
+
+	inBand := NewProviderEnvelopeError("anthropic", "claude", "", &ProviderErrorEnvelope{
+		Type: "rate_limit_error", Message: "spend cap reached", Details: []byte(`{"error_code":"enforced_spend_limit_reached"}`),
+	})
+	var providerErr *model.ProviderError
+	if !errors.As(inBand, &providerErr) || providerErr.Kind != model.ProviderErrorQuota || providerErr.Retryable || providerErr.Code != "enforced_spend_limit_reached" {
+		t.Fatalf("in-band details.error_code = %#v", providerErr)
+	}
+
+	for _, status := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
+		errBody := `{"error":{"type":"api_error","message":"do not retry"}}`
+		resp := &http.Response{
+			Status: http.StatusText(status), StatusCode: status,
+			Header: http.Header{"X-Should-Retry": {" false "}},
+			Body:   io.NopCloser(strings.NewReader(errBody)),
+		}
+		if err := DecodeProviderError("anthropic", "claude", resp, []byte(errBody), nil); err.Retryable {
+			t.Fatalf("status %d with x-should-retry: false stayed retryable: %#v", status, err)
+		}
 	}
 }

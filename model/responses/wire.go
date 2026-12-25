@@ -550,8 +550,15 @@ func (backend *Backend) parseResponse(response wireResponse) (model.Response, er
 			return model.Response{}, fmt.Errorf("%s response contains unsupported output item %q", backend.provider, output.Type)
 		}
 	}
-	if len(items) == 0 && response.Status != "incomplete" {
-		return model.Response{}, fmt.Errorf("%s response returned no output items", backend.provider)
+	if response.Status != "incomplete" {
+		if len(items) == 0 {
+			return model.Response{}, &model.ProviderError{
+				Cause: model.MarkProviderFailure(fmt.Errorf("%s response returned no output items", backend.provider)),
+			}
+		}
+		if !modelhttp.HasCompletedOutput(items) {
+			return model.Response{}, modelhttp.EmptyOutputError(backend.provider)
+		}
 	}
 	return model.Response{Items: items, StopReason: stopReason}, nil
 }

@@ -526,7 +526,7 @@ func TestRestoreChildRunsPreservesResultsAcrossCompaction(t *testing.T) {
 		return
 	}
 	result, err := runtime.Run(context.Background(), "inspect", nil)
-	if err != nil || result.Answer != "" {
+	if !errors.Is(err, agent.ErrRunIncomplete) || result.Answer != "" {
 		t.Fatalf("runtime result = %#v, %v", result, err)
 	}
 	if _, err := runtime.Run(context.Background(), "second "+strings.Repeat("x", 132*1024), nil); err != nil {
@@ -780,8 +780,14 @@ func (model *childReplayModel) Complete(_ context.Context, request modelapi.Requ
 			Usage: modelapi.Usage{Status: modelapi.UsagePartial, Tokens: modelapi.ReportedTokens{ReasoningTokens: new(2), TotalTokens: new(5)}},
 		}, nil
 	}
+	if model.calls == 2 {
+		return modelapi.Response{
+			StopReason: "refusal",
+			Usage:      modelapi.Usage{Status: modelapi.UsagePartial, Tokens: modelapi.ReportedTokens{ReasoningTokens: new(3), TotalTokens: new(7)}},
+		}, nil
+	}
 	return modelapi.Response{
-		Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText}},
+		Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "done"}},
 		Usage: modelapi.Usage{Status: modelapi.UsagePartial, Tokens: modelapi.ReportedTokens{ReasoningTokens: new(3), TotalTokens: new(7)}},
 	}, nil
 }

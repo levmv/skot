@@ -231,8 +231,9 @@ func TestCompleteDoesNotPromoteUnfinishedStreamItems(t *testing.T) {
 	}))
 	backend := newTestServerBackend(t, server, "")
 	_, err := backend.Complete(t.Context(), model.Request{}, nil)
-	if !errors.Is(err, model.ErrProviderFailure) || !strings.Contains(err.Error(), "no output items") {
-		t.Fatalf("unfinished tool call was accepted: %v", err)
+	var providerErr *model.ProviderError
+	if !errors.Is(err, model.ErrProviderFailure) || !errors.As(err, &providerErr) || providerErr.Retryable || !strings.Contains(err.Error(), "no output items") {
+		t.Fatalf("unfinished tool call was accepted or retryable: %v (%#v)", err, providerErr)
 	}
 }
 

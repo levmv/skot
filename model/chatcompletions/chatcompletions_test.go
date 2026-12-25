@@ -1087,17 +1087,96 @@ func TestCompletePreservesPartialOutputWithoutToolCalls(t *testing.T) {
 }
 
 func TestCompleteRejectsEmptyFinishedResponse(t *testing.T) {
+	tests := []struct {
+		name, delta, want string
+	}{
+		{name: "no items", delta: `{}`, want: "no output items"},
+		{name: "reasoning only", delta: `{"reasoning_content":"thinking"}`, want: "without text or tool calls"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(writer, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":\"stop\"}]}\n\n", test.delta)
+				_, _ = io.WriteString(writer, "data: [DONE]\n\n")
+			}))
+
+			backend := newTestServerBackend(t, server, "")
+			_, err := backend.Complete(context.Background(), model.Request{
+				Items: []model.Item{{Kind: model.ItemUserText, Text: "hi"}},
+			}, nil)
+			var providerErr *model.ProviderError
+			if !errors.As(err, &providerErr) || providerErr.Retryable || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("empty finished response error = %v (%#v), want non-retryable ProviderError containing %q", err, providerErr, test.want)
+			}
+		})
+	}
+}
+
+func TestCompleteStreamsRefusalDelta(t *testing.T) {
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(writer, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(writer, "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I cannot help \"},\"finish_reason\":null}]}\n\n")
+		_, _ = io.WriteString(writer, "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"with that.\"},\"finish_reason\":\"stop\"}]}\n\n")
 		_, _ = io.WriteString(writer, "data: [DONE]\n\n")
 	}))
-
 	backend := newTestServerBackend(t, server, "")
-	if _, err := backend.Complete(context.Background(), model.Request{
+	var streamed strings.Builder
+	response, err := backend.Complete(context.Background(), model.Request{
 		Items: []model.Item{{Kind: model.ItemUserText, Text: "hi"}},
-	}, nil); err == nil || !strings.Contains(err.Error(), "no output items") {
-		t.Fatalf("empty finished response error = %v", err)
+	}, func(event model.StreamEvent) {
+		if event.Kind == model.EventTextDelta {
+			streamed.WriteString(event.Text)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if streamed.String() != "I cannot help with that." {
+		t.Fatalf("streamed refusal = %q", streamed.String())
+	}
+	want := []model.Item{{Kind: model.ItemAssistantText, Text: "I cannot help with that."}}
+	if !reflect.DeepEqual(response.Items, want) || response.StopReason != "stop" {
+		t.Fatalf("response = %#v", response)
+	}
+}
+
+func TestCompleteRejectsConflictingToolCallIndexAndID(t *testing.T) {
+	tests := []struct {
+		name   string
+		chunks string
+		want   string
+	}{
+		{
+			name: "conflicting IDs on same index",
+			chunks: "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"write\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+				"data: [DONE]\n\n",
+			want: "conflicting IDs",
+		},
+		{
+			name: "same ID across different indices",
+			chunks: "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+				"data: [DONE]\n\n",
+			want: "appeared at both index",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(writer, test.chunks)
+			}))
+			backend := newTestServerBackend(t, server, "")
+			_, err := backend.Complete(context.Background(), model.Request{
+				Items: []model.Item{{Kind: model.ItemUserText, Text: "hi"}},
+			}, nil)
+			var providerErr *model.ProviderError
+			if !errors.As(err, &providerErr) || providerErr.Retryable || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v (%#v), want non-retryable ProviderError containing %q", err, providerErr, test.want)
+			}
+		})
 	}
 }
 

@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -1049,6 +1052,53 @@ func TestRuntimeDoesNotRetryNonRetryableProviderFailure(t *testing.T) {
 	_, err := runtime.Run(context.Background(), "task", nil)
 	if !errors.Is(err, modelapi.ErrProviderFailure) || !errors.Is(err, cause) || err.Error() != "payment required �" || attempts != 1 {
 		t.Fatalf("error/attempts = %v / %d", err, attempts)
+	}
+}
+
+func TestRuntimeDoesNotRetryPermanentTLSErrors(t *testing.T) {
+	for _, cause := range []error{
+		&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}},
+		x509.HostnameError{Host: "api.example.test"},
+	} {
+		attempts := 0
+		model := modelFunc(func(context.Context, modelapi.Request, func(modelapi.StreamEvent)) (modelapi.Response, error) {
+			attempts++
+			return modelapi.Response{}, fmt.Errorf("provider request: %w", modelapi.MarkProviderFailure(cause))
+		})
+		runtime := newTestRuntime(t, Config{
+			Backend: model, Journal: &memoryJournal{},
+			RequestPolicy: ModelRequestPolicy{MaxAttempts: -1, RetryBudget: time.Second, BaseDelay: time.Millisecond},
+		})
+		_, err := runtime.Run(context.Background(), "task", nil)
+		if !errors.Is(err, modelapi.ErrProviderFailure) || attempts != 1 {
+			t.Fatalf("%T: error/attempts = %v / %d, want 1 attempt", cause, err, attempts)
+		}
+	}
+}
+
+func TestRuntimeFailsReasoningOnlyCompletedResponseWithoutRetrying(t *testing.T) {
+	journal := &memoryJournal{}
+	attempts := 0
+	model := modelFunc(func(context.Context, modelapi.Request, func(modelapi.StreamEvent)) (modelapi.Response, error) {
+		attempts++
+		return modelapi.Response{
+			Items:      []modelapi.Item{{Kind: modelapi.ItemReasoning, Text: "thought quietly"}},
+			StopReason: "stop",
+			Usage:      modelapi.Usage{Status: modelapi.UsageFinal, Tokens: modelapi.ReportedTokens{InputTokens: new(10), OutputTokens: new(5), ReasoningTokens: new(5), TotalTokens: new(15)}},
+		}, nil
+	})
+	runtime := newTestRuntime(t, Config{
+		Backend: model, Journal: journal,
+		RequestPolicy: ModelRequestPolicy{MaxAttempts: -1, RetryBudget: time.Second, BaseDelay: time.Millisecond},
+	})
+	result, err := runtime.Run(context.Background(), "task", nil)
+	if !errors.Is(err, modelapi.ErrProviderFailure) || result.Status != RunFailed || result.Answer != "" || attempts != 1 {
+		t.Fatalf("result=%#v err=%v attempts=%d", result, err, attempts)
+	}
+	for _, record := range journal.snapshot() {
+		if record.Kind == RecordModelResponse {
+			t.Fatalf("reasoning-only failure should not commit model response: %#v", record)
+		}
 	}
 }
 

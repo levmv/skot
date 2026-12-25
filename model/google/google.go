@@ -212,8 +212,15 @@ func (backend *Backend) Complete(ctx context.Context, request model.Request, emi
 	if err != nil {
 		return result, fmt.Errorf("%s response: %w", backend.provider, err)
 	}
-	if len(items) == 0 && !incomplete {
-		return result, fmt.Errorf("%s completed without model output", backend.provider)
+	if !incomplete {
+		if len(items) == 0 {
+			return result, &model.ProviderError{
+				Cause: model.MarkProviderFailure(fmt.Errorf("%s completed without model output", backend.provider)),
+			}
+		}
+		if !modelhttp.HasCompletedOutput(items) {
+			return result, modelhttp.EmptyOutputError(backend.provider)
+		}
 	}
 	if !incomplete {
 		replay := filterReplayParts(parts)

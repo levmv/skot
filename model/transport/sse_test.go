@@ -6,6 +6,7 @@ import (
 	"io"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -530,4 +531,67 @@ func TestEventStreamDrainPreservesReadyResult(t *testing.T) {
 			})
 		})
 	}
+}
+
+type blockingCloseReadCloser struct {
+	io.ReadCloser
+	closing chan struct{}
+	release chan struct{}
+	closed  atomic.Bool
+}
+
+func (body *blockingCloseReadCloser) Close() error {
+	close(body.closing)
+	<-body.release
+	err := body.ReadCloser.Close()
+	body.closed.Store(true)
+	return err
+}
+
+func TestEventStreamDrainWaitsForBodyCloseBeforeReturning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		body := &blockingCloseReadCloser{
+			ReadCloser: reader,
+			closing:    make(chan struct{}),
+			release:    make(chan struct{}),
+		}
+		stream := OpenEventStream(t.Context(), body, StreamOptions{IdleTimeout: 45 * time.Second})
+		defer stream.Close()
+		if err := stream.BeginDrain(DrainOptions{MinComments: 2, QuietPeriod: 5 * time.Second, MaxDuration: 45 * time.Second}); err != nil {
+			t.Fatal(err)
+		}
+
+		nextErr := make(chan error, 1)
+		go func() {
+			_, err := stream.Next()
+			nextErr <- err
+		}()
+		synctest.Wait()
+		synctest.Sleep(45 * time.Second)
+		<-body.closing
+		synctest.Wait()
+
+		select {
+		case err := <-nextErr:
+			t.Fatalf("Next returned %v before body.Close completed", err)
+		default:
+		}
+		if body.closed.Load() {
+			t.Fatal("body closed before release")
+		}
+
+		close(body.release)
+		err := <-nextErr
+		if !errors.Is(err, ErrDrainComplete) || stream.SawDone() {
+			t.Fatalf("drain end = %v, SawDone=%t", err, stream.SawDone())
+		}
+		if !body.closed.Load() {
+			t.Fatal("body was not closed when Next returned ErrDrainComplete")
+		}
+		if _, err := io.WriteString(writer, "more"); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("body still open after drain: %v", err)
+		}
+	})
 }

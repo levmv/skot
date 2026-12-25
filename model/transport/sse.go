@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	productlimits "github.com/levmv/skot/internal/limits"
@@ -78,10 +79,11 @@ type EventStream struct {
 	drain       *eventDrain
 	drainTimer  *time.Timer
 
-	sawDone   bool
-	terminal  error // The terminal status already returned by Next.
-	closeOnce sync.Once
-	closeErr  error
+	sawDone      bool
+	terminal     error // The terminal status already returned by Next.
+	closeStarted atomic.Bool
+	bodyClosed   chan struct{}
+	closeErr     error
 }
 
 type eventDrain struct {
@@ -110,6 +112,7 @@ func OpenEventStream(ctx context.Context, body io.ReadCloser, options StreamOpti
 		changed:      make(chan struct{}, 1),
 		finished:     make(chan struct{}),
 		drainExpired: make(chan struct{}),
+		bodyClosed:   make(chan struct{}),
 		idle:         options.IdleTimeout,
 	}
 	stream.reader = newEventReader(activity, limit, stream.notePartialLine)
@@ -131,7 +134,12 @@ func (stream *EventStream) Close() error {
 }
 
 func (stream *EventStream) closeBody() {
-	stream.closeOnce.Do(func() { stream.closeErr = stream.body.Close() })
+	if stream.closeStarted.CompareAndSwap(false, true) {
+		defer close(stream.bodyClosed)
+		stream.closeErr = stream.body.Close()
+		return
+	}
+	<-stream.bodyClosed
 }
 
 // BeginDrain starts bounded reading of trailing events. The first call fixes
@@ -186,6 +194,7 @@ func (stream *EventStream) updateDrainLocked() bool {
 		stream.drainTimer.Reset(remaining)
 		return false
 	}
+	stream.drainTimer.Stop()
 	stream.endCause = ErrDrainComplete
 	close(stream.drainExpired)
 	return true
@@ -279,20 +288,29 @@ func (stream *EventStream) contextErr() error {
 
 func (stream *EventStream) takeResult() (Event, error, bool) {
 	stream.mu.Lock()
-	defer stream.mu.Unlock()
 	if err := stream.contextErr(); err != nil {
+		stream.mu.Unlock()
 		return Event{}, err, true
 	}
 	if stream.ready {
 		result := stream.result
 		stream.result, stream.ready = eventReadResult{}, false
 		stream.sawDone, stream.terminal = result.done, result.err
+		stream.mu.Unlock()
 		return result.event, result.err, true
 	}
 	if stream.endCause != nil {
-		stream.terminal = stream.endCause
-		return Event{}, stream.terminal, true
+		cause := stream.endCause
+		stream.terminal = cause
+		stream.mu.Unlock()
+		if errors.Is(cause, ErrDrainComplete) {
+			// Ensure body closure finishes before reporting drain completion,
+			// without holding mu while closing the body.
+			stream.closeBody()
+		}
+		return Event{}, cause, true
 	}
+	stream.mu.Unlock()
 	return Event{}, nil, false
 }
 

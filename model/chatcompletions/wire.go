@@ -182,6 +182,7 @@ type streamChoice struct {
 
 type streamDelta struct {
 	Content          string         `json:"content,omitempty"`
+	Refusal          string         `json:"refusal,omitempty"`
 	ReasoningContent *string        `json:"reasoning_content,omitzero"`
 	Reasoning        string         `json:"reasoning,omitempty"`
 	ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
@@ -510,6 +511,14 @@ func (accumulator *toolCallAccumulator) merge(deltas []wireToolCall) error {
 		}
 		call := accumulator.calls[index]
 		if delta.ID != "" {
+			if call.id != "" && call.id != delta.ID {
+				return fmt.Errorf("tool call index %d received conflicting IDs %q and %q", index, call.id, delta.ID)
+			}
+			for existingIndex, existing := range accumulator.calls {
+				if existingIndex != index && existing.id == delta.ID {
+					return fmt.Errorf("tool call ID %q appeared at both index %d and index %d", delta.ID, existingIndex, index)
+				}
+			}
 			call.id = delta.ID
 		}
 		if delta.Type != "" {

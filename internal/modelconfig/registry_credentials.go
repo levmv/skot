@@ -13,7 +13,7 @@ func (registry *Registry) ProviderEnvironment(provider string) string {
 	return ProviderEnvironment(provider)
 }
 
-func (registry *Registry) CredentialSpecs() []CredentialSpec {
+func (registry *Registry) CredentialSpecs(external bool) []CredentialSpec {
 	specs := slices.Clone(CredentialCatalog)
 	seen := make(map[string]bool)
 	for i := range specs {
@@ -23,17 +23,27 @@ func (registry *Registry) CredentialSpecs() []CredentialSpec {
 		}
 		seen[specs[i].Name] = true
 	}
+	var extra []string
+	if external {
+		// A service can supply optional credentials even for built-ins that
+		// have no local login entry, such as Ollama.
+		for name := range Providers {
+			if !seen[name] {
+				extra = append(extra, name)
+				seen[name] = true
+			}
+		}
+	}
 	if registry != nil {
-		var extra []string
 		for name := range registry.providers {
 			if !seen[name] {
 				extra = append(extra, name)
 			}
 		}
-		sort.Strings(extra)
-		for _, name := range extra {
-			specs = append(specs, CredentialSpec{Name: name, Environment: registry.ProviderEnvironment(name), Description: "model provider", Capabilities: CredentialModel})
-		}
+	}
+	sort.Strings(extra)
+	for _, name := range extra {
+		specs = append(specs, CredentialSpec{Name: name, Environment: registry.ProviderEnvironment(name), Description: "model provider", Capabilities: CredentialModel})
 	}
 	return specs
 }
@@ -45,7 +55,7 @@ func (registry *Registry) KnownCredentialProvider(name string) bool {
 
 func (registry *Registry) CredentialEnvironmentNames() []string {
 	names := CredentialEnvironmentNames()
-	for _, spec := range registry.CredentialSpecs() {
+	for _, spec := range registry.CredentialSpecs(false) {
 		if spec.Environment != "" && !slices.Contains(names, spec.Environment) {
 			names = append(names, spec.Environment)
 		}

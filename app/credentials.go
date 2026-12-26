@@ -12,12 +12,21 @@ import (
 	"github.com/levmv/skot/internal/state"
 )
 
-func providerStatuses(store modelconfig.CredentialStore, registry *modelconfig.Registry) ([]ProviderStatus, error) {
-	statuses := make([]ProviderStatus, 0, len(modelconfig.CredentialCatalog))
-	for _, spec := range registry.CredentialSpecs() {
-		_, source, err := registry.CredentialForProvider(store, spec.Name, true)
-		if err != nil {
-			return nil, err
+func providerStatuses(store modelconfig.CredentialStore, registry *modelconfig.Registry, external bool) ([]ProviderStatus, error) {
+	specs := registry.CredentialSpecs(external)
+	statuses := make([]ProviderStatus, 0, len(specs))
+	for _, spec := range specs {
+		source := "external"
+		if external {
+			if provider, err := registry.Provider(spec.Name); err == nil && provider.AuthNone {
+				source = "not required"
+			}
+		} else {
+			var err error
+			_, source, err = registry.CredentialForProvider(store, spec.Name, true)
+			if err != nil {
+				return nil, err
+			}
 		}
 		statuses = append(statuses, ProviderStatus{
 			Name:          spec.Name,
@@ -26,7 +35,7 @@ func providerStatuses(store modelconfig.CredentialStore, registry *modelconfig.R
 			Description:   spec.Description,
 			CredentialURL: spec.CredentialURL,
 			ToolService:   spec.Capabilities&modelconfig.CredentialModel == 0,
-			BrowserLogin:  spec.Name == codexauth.Provider,
+			BrowserLogin:  !external && spec.Name == codexauth.Provider,
 		})
 	}
 	return statuses, nil

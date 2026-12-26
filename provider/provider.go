@@ -88,7 +88,7 @@ func Open(ctx context.Context, config Config) (*Model, error) {
 	if err != nil {
 		return nil, model.MarkInvalidRequest(err)
 	}
-	backend, connection, err := modelconfig.BuildBackend(route, config.Credentials, modelconfig.BackendOptions{
+	backend, connection, err := modelconfig.BuildBackend(ctx, route, config.Credentials, modelconfig.BackendOptions{
 		RequireCredential: true, HTTPClient: config.HTTPClient, APIKey: config.APIKey,
 		UseEnvironment: config.Credentials == nil,
 	})

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/levmv/skot/agent"
@@ -17,14 +16,7 @@ import (
 // by initial, cleared, and resumed session runtimes. Session identity and model
 // selection remain per-build inputs.
 type runtimeBuilder struct {
-	modelRegistry     *modelconfig.Registry
-	baseURL           string
-	modelAPI          modelconfig.API
-	contextWindow     int
-	credentials       modelconfig.CredentialStore
-	masker            *secretMasker
-	metadataLookup    modelconfig.ContextWindowLookup
-	httpClient        *http.Client
+	config            *applicationConfig
 	tools             []agent.Tool
 	programTools      []agent.ProgramToolSnapshot
 	applicationBuild  agent.BuildSnapshot
@@ -54,26 +46,14 @@ type runtimeBuildParams struct {
 	modelSelectionAPI string
 	// selectionContext is metadata supplied for an undeclared route. A resumed
 	// session obtains its effective window from the recorded runtime policy.
-	selectionContext int
-	instructions     string
-	modelOptions     modelconfig.BackendOptions
-	resumedState     *agent.State
+	selectionContext  int
+	instructions      string
+	requireCredential bool
+	resumedState      *agent.State
 	// knownModel may only describe the same saved selection being reopened, or
 	// the current Runtime selection carried through ClearSession. It permits an
 	// inspectable Runtime when that exact route no longer resolves.
 	knownModel *model.Info
-}
-
-func (builder runtimeBuilder) build(ctx context.Context, params runtimeBuildParams) (*agent.Runtime, error) {
-	route, err := builder.activateRoute(ctx, params)
-	if err != nil {
-		return nil, model.MarkInvalidRequest(err)
-	}
-	modelInfo, backend, err := builder.modelForRoute(route, params.modelOptions)
-	if err != nil {
-		return nil, err
-	}
-	return builder.newRuntime(params, modelInfo, backend)
 }
 
 func (builder runtimeBuilder) buildRestored(ctx context.Context, params runtimeBuildParams) (*agent.Runtime, error) {
@@ -87,7 +67,7 @@ func (builder runtimeBuilder) buildRestored(ctx context.Context, params runtimeB
 func (builder runtimeBuilder) resolveRestored(ctx context.Context, params runtimeBuildParams) (model.Info, model.Backend, error) {
 	route, err := builder.activateRoute(ctx, params)
 	if err == nil {
-		return builder.modelForRoute(route, params.modelOptions)
+		return builder.config.modelForRoute(ctx, route, params.requireCredential)
 	}
 	if ctx.Err() != nil {
 		return model.Info{}, nil, ctx.Err()
@@ -107,12 +87,12 @@ func (builder runtimeBuilder) resolveRestored(ctx context.Context, params runtim
 func (builder runtimeBuilder) activateRoute(ctx context.Context, params runtimeBuildParams) (modelconfig.Route, error) {
 	return modelconfig.Activate(
 		ctx, params.modelURI, params.reasoningEffort, builder.modelOverrides(params),
-		savedContextWindowFromState(params.resumedState), builder.metadataLookup,
+		savedContextWindowFromState(params.resumedState), builder.config.metadataLookup,
 	)
 }
 
 func (builder runtimeBuilder) modelOverrides(params runtimeBuildParams) modelconfig.Overrides {
-	overrides := modelconfig.Overrides{Registry: builder.modelRegistry, BaseURL: builder.baseURL, API: builder.modelAPI, ContextWindow: builder.contextWindow}
+	overrides := modelconfig.Overrides{Registry: builder.config.modelRegistry, BaseURL: builder.config.baseURL, API: builder.config.modelAPI, ContextWindow: builder.config.contextWindow}
 	return overrides.WithSelection(params.modelURI, params.selectionAPI(), params.selectionContextWindow())
 }
 
@@ -150,15 +130,19 @@ func (params runtimeBuildParams) selectionContextWindow() int {
 	return max(0, params.resumedState.Configured.RuntimePolicy.ContextWindow)
 }
 
-func (builder runtimeBuilder) modelForRoute(route modelconfig.Route, options modelconfig.BackendOptions) (model.Info, model.Backend, error) {
+func (config *applicationConfig) modelForRoute(ctx context.Context, route modelconfig.Route, requireCredential bool) (model.Info, model.Backend, error) {
 	modelInfo, err := modelconfig.Info(route)
 	if err != nil {
 		return model.Info{}, nil, model.MarkInvalidRequest(err)
 	}
-	options.Masker = builder.masker
-	options.HTTPClient = builder.httpClient
-	options.UseEnvironment = true
-	backend, _, err := modelconfig.BuildBackend(route, builder.credentials, options)
+	options := modelconfig.BackendOptions{
+		RequireCredential: requireCredential, Masker: config.masker, HTTPClient: config.network.model,
+		UseEnvironment: config.external == nil,
+	}
+	if config.external != nil {
+		options.External = config.external.lookup
+	}
+	backend, _, err := modelconfig.BuildBackend(ctx, route, config.settings, options)
 	if err != nil {
 		return model.Info{}, nil, err
 	}

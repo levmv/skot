@@ -5,7 +5,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"time"
 
+	"github.com/levmv/skot/internal/access"
 	"github.com/levmv/skot/internal/codexauth"
 	"github.com/levmv/skot/internal/modelhttp"
 	"github.com/levmv/skot/internal/state"
@@ -49,6 +51,7 @@ func MaskCodexTokens(masker interface{ Add(string) }, tokens codexauth.Tokens) {
 }
 
 type CodexAuthorizer struct {
+	External access.Lookup
 	Store    CredentialStore
 	ModelURI string
 	Client   *http.Client
@@ -72,39 +75,53 @@ func (authorizer CodexAuthorizer) Authorize(ctx context.Context, request *http.R
 }
 
 func (authorizer CodexAuthorizer) CurrentTokens(ctx context.Context) (codexauth.Tokens, error) {
-	tokens, err := StoredCodexTokens(authorizer.Store)
+	if authorizer.External != nil {
+		auth, err := authorizer.External(ctx, codexauth.Provider, true)
+		return codexauth.Tokens{AccessToken: auth.Token, AccountID: auth.AccountID, Residency: auth.Residency, ExpiresAt: auth.ExpiresAt}, err
+	}
+	tokens, err := authorizer.storedTokens(ctx, time.Minute, codexTokens)
+	if err == nil && !tokens.Valid() {
+		return codexauth.Tokens{}, missingProviderCredentialError(codexauth.Provider, authorizer.ModelURI)
+	}
+	return tokens, err
+}
+
+func (authorizer CodexAuthorizer) storedTokens(ctx context.Context, window time.Duration, decode func(state.CredentialProfile) (codexauth.Tokens, error)) (codexauth.Tokens, error) {
+	if authorizer.Store == nil {
+		return codexauth.Tokens{}, nil
+	}
+	profile, err := authorizer.Store.Credential(codexauth.Provider)
 	if err != nil {
 		return codexauth.Tokens{}, err
 	}
-	if !tokens.Valid() {
-		return codexauth.Tokens{}, missingProviderCredentialError(codexauth.Provider, authorizer.ModelURI)
+	tokens, err := decode(profile)
+	if err != nil || !tokens.Valid() {
+		return tokens, err
 	}
 	MaskCodexTokens(authorizer.Masker, tokens)
-	if tokens.NeedsRefresh() {
-		err := authorizer.Store.UpdateCredential(ctx, codexauth.Provider, func(profile state.CredentialProfile) (state.CredentialProfile, error) {
-			// A different Skot process may already have refreshed or logged out.
-			current, err := codexTokens(profile)
+	if !tokens.NeedsRefresh(window) {
+		return tokens, nil
+	}
+	err = authorizer.Store.UpdateCredential(ctx, codexauth.Provider, func(profile state.CredentialProfile) (state.CredentialProfile, error) {
+		// A different Skot process may already have refreshed or logged out.
+		current, err := decode(profile)
+		if err != nil {
+			return profile, err
+		}
+		MaskCodexTokens(authorizer.Masker, current)
+		if current.Valid() && current.NeedsRefresh(window) {
+			current, err = codexauth.Refresh(ctx, authorizer.Client, current.RefreshToken)
 			if err != nil {
 				return profile, err
 			}
-			if !current.Valid() {
-				return profile, missingProviderCredentialError(codexauth.Provider, authorizer.ModelURI)
-			}
 			MaskCodexTokens(authorizer.Masker, current)
-			if current.NeedsRefresh() {
-				current, err = codexauth.Refresh(ctx, authorizer.Client, current.RefreshToken)
-				if err != nil {
-					return profile, err
-				}
-				MaskCodexTokens(authorizer.Masker, current)
-				profile, err = CodexProfile(current)
-			}
-			tokens = current
-			return profile, err
-		})
-		if err != nil {
-			return codexauth.Tokens{}, err
+			profile, err = CodexProfile(current)
 		}
+		tokens = current
+		return profile, err
+	})
+	if err != nil {
+		return codexauth.Tokens{}, err
 	}
 	return tokens, nil
 }

@@ -9,8 +9,10 @@ import (
 	"os"
 	"strings"
 
+	"github.com/levmv/skot/internal/access"
 	"github.com/levmv/skot/internal/codexauth"
 	"github.com/levmv/skot/internal/state"
+	"github.com/levmv/skot/model"
 )
 
 // CredentialStore keeps credential payloads opaque to their persistence layer.
@@ -51,6 +53,7 @@ var CredentialCatalog = []CredentialSpec{
 }
 
 type BearerAuthorizer struct {
+	External       access.Lookup
 	Store          CredentialStore
 	Provider       string
 	ModelURI       string
@@ -60,8 +63,8 @@ type BearerAuthorizer struct {
 	Environment    *string
 }
 
-func (authorizer BearerAuthorizer) Authorize(_ context.Context, request *http.Request) error {
-	token, err := authorizer.token()
+func (authorizer BearerAuthorizer) Authorize(ctx context.Context, request *http.Request) error {
+	token, err := authorizer.token(ctx)
 	if err != nil {
 		return err
 	}
@@ -74,8 +77,8 @@ func (authorizer BearerAuthorizer) Authorize(_ context.Context, request *http.Re
 
 type APIKeyAuthorizer BearerAuthorizer
 
-func (authorizer APIKeyAuthorizer) Authorize(_ context.Context, request *http.Request) error {
-	token, err := BearerAuthorizer(authorizer).token()
+func (authorizer APIKeyAuthorizer) Authorize(ctx context.Context, request *http.Request) error {
+	token, err := BearerAuthorizer(authorizer).token(ctx)
 	if err != nil {
 		return err
 	}
@@ -88,8 +91,8 @@ func (authorizer APIKeyAuthorizer) Authorize(_ context.Context, request *http.Re
 
 type GoogleAuthorizer BearerAuthorizer
 
-func (authorizer GoogleAuthorizer) Authorize(_ context.Context, request *http.Request) error {
-	token, err := BearerAuthorizer(authorizer).token()
+func (authorizer GoogleAuthorizer) Authorize(ctx context.Context, request *http.Request) error {
+	token, err := BearerAuthorizer(authorizer).token(ctx)
 	if err != nil {
 		return err
 	}
@@ -110,7 +113,11 @@ func setProviderSessionHeader(request *http.Request, provider string) {
 	}
 }
 
-func (authorizer BearerAuthorizer) token() (string, error) {
+func (authorizer BearerAuthorizer) token(ctx context.Context) (string, error) {
+	if authorizer.External != nil {
+		auth, err := authorizer.External(ctx, authorizer.Provider, !authorizer.AllowMissing)
+		return auth.Token, err
+	}
 	if token := strings.TrimSpace(authorizer.APIKey); token != "" {
 		return token, nil
 	}
@@ -123,7 +130,7 @@ func (authorizer BearerAuthorizer) token() (string, error) {
 		return "", err
 	}
 	if token == "" && !authorizer.AllowMissing {
-		return "", missingProviderCredentialErrorForEnvironment(authorizer.Provider, authorizer.ModelURI, environment)
+		return "", model.MarkInvalidRequest(missingProviderCredentialErrorForEnvironment(authorizer.Provider, authorizer.ModelURI, environment))
 	}
 	return token, nil
 }
@@ -161,17 +168,25 @@ func credentialForEnvironment(store CredentialStore, provider string, useEnviron
 		return "", "", err
 	}
 	if profile.Kind == "api_key" && strings.EqualFold(strings.TrimSpace(profile.Provider), provider) {
-		var payload struct {
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(profile.Payload, &payload); err != nil {
+		token, err := apiKeyToken(profile)
+		if err != nil {
 			return "", "", fmt.Errorf("decode %s API key profile: %w", provider, err)
 		}
-		if token := strings.TrimSpace(payload.Token); token != "" {
+		if token != "" {
 			return token, "auth store", nil
 		}
 	}
 	return "", "none", nil
+}
+
+func apiKeyToken(profile state.CredentialProfile) (string, error) {
+	var payload struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(profile.Payload, &payload); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(payload.Token), nil
 }
 
 func ProviderEnvironment(provider string) string {

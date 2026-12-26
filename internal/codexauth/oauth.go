@@ -22,12 +22,13 @@ import (
 )
 
 const (
-	Provider     = "openai-codex"
-	BaseURL      = "https://chatgpt.com/backend-api/codex"
-	clientID     = "app_EMoamEEZ73f0CkXaXp7hrann"
-	authorizeURL = "https://auth.openai.com/oauth/authorize"
-	tokenURL     = "https://auth.openai.com/oauth/token"
-	redirectURI  = "http://localhost:1455/auth/callback"
+	Provider         = "openai-codex"
+	BaseURL          = "https://chatgpt.com/backend-api/codex"
+	MaxTokenLifetime = 365 * 24 * time.Hour
+	clientID         = "app_EMoamEEZ73f0CkXaXp7hrann"
+	authorizeURL     = "https://auth.openai.com/oauth/authorize"
+	tokenURL         = "https://auth.openai.com/oauth/token"
+	redirectURI      = "http://localhost:1455/auth/callback"
 )
 
 // Tokens are private credentials, never conversation or diagnostic data.
@@ -43,8 +44,8 @@ func (tokens Tokens) Valid() bool {
 	return tokens.AccessToken != "" && tokens.RefreshToken != "" && !tokens.ExpiresAt.IsZero() && tokens.AccountID != ""
 }
 
-func (tokens Tokens) NeedsRefresh() bool {
-	return !time.Now().Add(time.Minute).Before(tokens.ExpiresAt)
+func (tokens Tokens) NeedsRefresh(window time.Duration) bool {
+	return !time.Now().Add(window).Before(tokens.ExpiresAt)
 }
 
 type callback struct {
@@ -226,7 +227,7 @@ func exchange(ctx context.Context, client *http.Client, form url.Values, previou
 		AccessToken: payload.Access, RefreshToken: payload.Refresh,
 		ExpiresAt: time.Now().Add(time.Duration(payload.ExpiresIn) * time.Second), AccountID: account, Residency: residency,
 	}
-	if !tokens.Valid() || payload.ExpiresIn <= 0 || payload.ExpiresIn > 365*24*60*60 {
+	if !tokens.Valid() || payload.ExpiresIn <= 0 || payload.ExpiresIn > int(MaxTokenLifetime/time.Second) {
 		return Tokens{}, errors.New("OpenAI token response is missing account or token data; retry /login openai-codex")
 	}
 	return tokens, nil

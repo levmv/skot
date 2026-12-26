@@ -145,6 +145,7 @@ defaults; `provider.New` accepts explicit configuration. Each backend call makes
 one generation attempt; the caller manages retries, tool execution, and history.
 Use `agent` for Skot's execution loop with your own backend, journal, and tools,
 or `app` for the assembled application with Skot's settings and session handling.
+Your service can [manage credentials for embedded Skot](docs/external-access.md).
 
 Examples: [model calls](provider/example_test.go) and
 [raw protocol requests](provider/raw_example_test.go).

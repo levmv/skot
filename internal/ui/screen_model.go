@@ -320,7 +320,7 @@ func (m *screenModel) selectModel(selection modelSelection, returnPicker pickerS
 	}
 	for _, status := range m.providers {
 		if status.Name == provider {
-			if modelconfig.SameModelURI(selection.uri, m.agent.CurrentModel()) && selection.effort == m.agent.CurrentReasoningEffort() && status.Source != "none" {
+			if status.Source != "none" {
 				m.switchModel(selection)
 				return nil
 			}

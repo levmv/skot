@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/levmv/skot/internal/access"
 	modelapi "github.com/levmv/skot/model"
 )
 
@@ -1038,7 +1039,7 @@ func (runtime *Runtime) retryable(err error) bool {
 		return false
 	}
 	// Unclassified backend errors use the generic retryable default.
-	return !errors.Is(err, modelapi.ErrInvalidRequest)
+	return !errors.Is(err, modelapi.ErrInvalidRequest) && !errors.Is(err, access.ErrSource)
 }
 
 func isPermanentTLSError(err error) bool {

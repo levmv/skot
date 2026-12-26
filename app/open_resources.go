@@ -11,6 +11,7 @@ import (
 )
 
 type openResources struct {
+	external  *accessCache
 	network   networkClients
 	processes *workspacetools.ProcessManager
 	children  *childSupervisor
@@ -19,6 +20,7 @@ type openResources struct {
 
 func (resources *openResources) fail(cause error) (*Application, error) {
 	defer resources.network.close()
+	resources.external.close()
 	var cleanupErr error
 	if resources.children != nil {
 		cleanupErr = errors.Join(cleanupErr, resources.children.Close())

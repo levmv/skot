@@ -64,13 +64,16 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 			config.Root = summary.Workspace
 		}
 	}
-	settingsStore, err := state.Open(home)
+	var settingsStore *state.Store
+	if config.AccessSource == nil {
+		settingsStore, err = state.OpenCredentials(home)
+		if err != nil {
+			return nil, fmt.Errorf("initialize Skot data: %w", err)
+		}
+	}
+	settings, legacyKeys, err := state.ReadSettingsAndLegacyKeys(home)
 	if err != nil {
 		return nil, fmt.Errorf("initialize Skot data: %w", err)
-	}
-	settings, err := settingsStore.Settings()
-	if err != nil {
-		return nil, fmt.Errorf("load settings: %w", err)
 	}
 	providers, err := state.ReadModelProviders(home)
 	if err != nil {
@@ -99,10 +102,6 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 	var lastModel state.ModelPreference
 	workspaceToolSet := false
 	if config.Interactive && !config.DisableInteractivePreferences {
-		legacyKeys, err := settingsStore.LegacyInteractiveKeys()
-		if err != nil {
-			return nil, fmt.Errorf("inspect legacy settings: %w", err)
-		}
 		if len(legacyKeys) != 0 {
 			notices = append(notices, "config.json contains ignored legacy interactive settings: "+strings.Join(legacyKeys, ", ")+"; remove them and choose the preferences again")
 		}
@@ -131,7 +130,7 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 			config.Scope = workspaceSettings.Scope
 		}
 	}
-	notices = append(notices, homePermissionNotices(home, interactiveStore != nil)...)
+	notices = append(notices, homePermissionNotices(home, interactiveStore != nil, settingsStore != nil)...)
 	if strings.TrimSpace(config.ModelURI) == "" {
 		config.ModelURI = DefaultModelURI
 	}
@@ -147,7 +146,10 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 	}
 	notices = append(notices, pathNotices...)
 
-	masker := newSecretMasker(settingsStore, registry)
+	masker := &secretMasker{}
+	if settingsStore != nil {
+		masker = newSecretMasker(settingsStore, registry)
+	}
 	security := newSecurityState(scope, layers.additions.Paths(), layers.protection.Paths())
 	access, err := workspacetools.NewFilesystemAccess(root, security.Scope, layers.additions, layers.protection)
 	if err != nil {
@@ -165,7 +167,11 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 	if err != nil {
 		return nil, model.MarkInvalidRequest(fmt.Errorf("initialize process tools: %w", err))
 	}
+	application := &Application{}
 	resources := &openResources{processes: processes, network: network}
+	if config.AccessSource != nil {
+		resources.external = newAccessCache(config.AccessSource, masker, application.clearExternalQuota)
+	}
 	processes.HideModelEnvironment(registry.CredentialEnvironmentNames()...)
 	children, err := newChildSupervisor(home, registry, settings.AgentModels, config.AgentModels)
 	if err != nil {
@@ -178,7 +184,7 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 	builtInOptions := toolpolicy.BuiltInOptions{
 		DefaultIncludesLS: landlockProtectedPathsNeedBuiltInLS(workspacetools.BoundaryBackend(), layers.protection.Paths()),
 	}
-	builtCatalog, err := buildToolCatalog(config, settings, settingsStore, catalog, processes, builtInOptions, network.service)
+	builtCatalog, err := buildToolCatalog(config, settings, settingsStore, resources.external, catalog, processes, builtInOptions, network.service)
 	if err != nil {
 		return resources.fail(model.MarkInvalidRequest(err))
 	}
@@ -265,60 +271,52 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 			knownModel = &modelInfo
 		}
 	}
-	application := &Application{
-		config: applicationConfig{
-			modelRegistry:            registry,
-			settings:                 settingsStore,
-			interactive:              interactiveStore,
-			tools:                    append([]agent.Tool(nil), catalog...),
-			programDeclarations:      append([]workspacetools.ProgramTool(nil), builtCatalog.programDeclarations...),
-			programToolsFile:         builtCatalog.programToolsFile,
-			applicationBuild:         build,
-			toolSets:                 toolSets,
-			systemPrompt:             config.SystemPrompt,
-			loadInstructions:         config.LoadInstructions,
-			systemPromptExplicit:     config.SystemPromptExplicit,
-			root:                     root,
-			home:                     home,
-			skillSources:             slices.Clone(config.SkillSources),
-			invocationAddedPaths:     layers.invocationAdded,
-			invocationProtectedPaths: layers.invocationProtected,
-			settingsProtectedPaths:   layers.settingsProtected,
-			baseURL:                  config.BaseURL,
-			modelAPI:                 modelAPIOverride,
-			contextWindow:            config.ContextWindow,
-			metadataLookup:           network.contextWindow,
-			network:                  network,
-			retryBudget:              config.RetryBudget,
-			streamIdleTimeout:        config.StreamIdleTimeout,
-			maxToolIterations:        config.MaxToolIterations,
-			masker:                   masker,
-			awaitRequiredJobs:        !config.Interactive,
-		},
-		state: applicationState{
-			session:                 currentSession,
-			processes:               processes,
-			children:                children,
-			toolSet:                 config.ToolSet,
-			theme:                   theme,
-			displayProfile:          displayProfile,
-			security:                security,
-			additions:               layers.additions,
-			protection:              layers.protection,
-			workspaceAddedPaths:     layers.workspaceAdded,
-			workspaceProtectedPaths: layers.workspaceProtected,
-			startupNotices:          notices,
-		},
+	application.config = applicationConfig{
+		external:                 resources.external,
+		modelRegistry:            registry,
+		settings:                 settingsStore,
+		interactive:              interactiveStore,
+		tools:                    append([]agent.Tool(nil), catalog...),
+		programDeclarations:      append([]workspacetools.ProgramTool(nil), builtCatalog.programDeclarations...),
+		programToolsFile:         builtCatalog.programToolsFile,
+		applicationBuild:         build,
+		toolSets:                 toolSets,
+		systemPrompt:             config.SystemPrompt,
+		loadInstructions:         config.LoadInstructions,
+		systemPromptExplicit:     config.SystemPromptExplicit,
+		root:                     root,
+		home:                     home,
+		skillSources:             slices.Clone(config.SkillSources),
+		invocationAddedPaths:     layers.invocationAdded,
+		invocationProtectedPaths: layers.invocationProtected,
+		settingsProtectedPaths:   layers.settingsProtected,
+		baseURL:                  config.BaseURL,
+		modelAPI:                 modelAPIOverride,
+		contextWindow:            config.ContextWindow,
+		metadataLookup:           network.contextWindow,
+		network:                  network,
+		retryBudget:              config.RetryBudget,
+		streamIdleTimeout:        config.StreamIdleTimeout,
+		maxToolIterations:        config.MaxToolIterations,
+		masker:                   masker,
+		awaitRequiredJobs:        !config.Interactive,
+	}
+	application.state = applicationState{
+		session:                 currentSession,
+		processes:               processes,
+		children:                children,
+		toolSet:                 config.ToolSet,
+		theme:                   theme,
+		displayProfile:          displayProfile,
+		security:                security,
+		additions:               layers.additions,
+		protection:              layers.protection,
+		workspaceAddedPaths:     layers.workspaceAdded,
+		workspaceProtectedPaths: layers.workspaceProtected,
+		startupNotices:          notices,
 	}
 	builder := runtimeBuilder{
-		modelRegistry:     registry,
-		baseURL:           config.BaseURL,
-		modelAPI:          modelAPIOverride,
-		contextWindow:     config.ContextWindow,
-		credentials:       settingsStore,
-		masker:            masker,
-		metadataLookup:    network.contextWindow,
-		httpClient:        network.model,
+		config:            &application.config,
 		tools:             catalog,
 		programTools:      programSnapshots,
 		applicationBuild:  build,
@@ -343,11 +341,9 @@ func Open(ctx context.Context, config Config) (*Application, error) {
 		modelSelectionAPI: modelSelectionAPI,
 		selectionContext:  selectionContext,
 		instructions:      instructions,
-		modelOptions: modelconfig.BackendOptions{
-			RequireCredential: !config.Interactive,
-		},
-		resumedState: resumedState,
-		knownModel:   knownModel,
+		requireCredential: !config.Interactive,
+		resumedState:      resumedState,
+		knownModel:        knownModel,
 	}
 	modelInfo, backend, err := builder.resolveRestored(ctx, buildParams)
 	if err != nil {

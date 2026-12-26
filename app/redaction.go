@@ -25,7 +25,7 @@ func newSecretMasker(store modelconfig.CredentialStore, registry *modelconfig.Re
 	for _, environment := range registry.CredentialEnvironmentNames() {
 		masker.Add(os.Getenv(environment))
 	}
-	for _, provider := range registry.CredentialSpecs() {
+	for _, provider := range registry.CredentialSpecs(false) {
 		if token, _, err := modelconfig.CredentialForProvider(store, provider.Name, false); err == nil {
 			masker.Add(token)
 		}

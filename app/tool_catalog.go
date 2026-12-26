@@ -10,6 +10,7 @@ import (
 	"github.com/levmv/skot/internal/modelconfig"
 	"github.com/levmv/skot/internal/state"
 	"github.com/levmv/skot/internal/toolpolicy"
+	"github.com/levmv/skot/internal/webtools"
 	workspacetools "github.com/levmv/skot/tools"
 )
 
@@ -20,10 +21,14 @@ type builtToolCatalog struct {
 	toolSets            toolpolicy.ToolSets
 }
 
-func buildToolCatalog(config Config, settings state.Settings, credentials *state.Store, base []agent.Tool, processes *workspacetools.ProcessManager, builtInOptions toolpolicy.BuiltInOptions, client *http.Client) (builtToolCatalog, error) {
+func buildToolCatalog(config Config, settings state.Settings, credentials *state.Store, external *accessCache, base []agent.Tool, processes *workspacetools.ProcessManager, builtInOptions toolpolicy.BuiltInOptions, client *http.Client) (builtToolCatalog, error) {
 	catalog := append([]agent.Tool(nil), base...)
 	catalog = append(catalog, processes.Tools()...)
-	catalog = append(catalog, workspacetools.NewWebToolsWithHTTPClient(webCredentialLookup(credentials), client)...)
+	if external != nil {
+		catalog = append(catalog, webtools.NewExternal(external.lookup, client)...)
+	} else {
+		catalog = append(catalog, workspacetools.NewWebToolsWithHTTPClient(webCredentialLookup(credentials), client)...)
+	}
 	var err error
 	if config.ConfigureTools != nil {
 		catalog, err = config.ConfigureTools(catalog)

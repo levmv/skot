@@ -10,6 +10,7 @@ import (
 	"net/http/httptrace"
 	"sync/atomic"
 
+	"github.com/levmv/skot/internal/access"
 	"github.com/levmv/skot/model"
 )
 
@@ -96,7 +97,8 @@ func Post(ctx context.Context, route Route, body []byte, header http.Header) (re
 	if route.Authorizer != nil {
 		if err := route.Authorizer.Authorize(ctx, request); err != nil {
 			err = fmt.Errorf("authorize %s request: %w", route.Provider, err)
-			if !errors.Is(err, model.ErrProviderFailure) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			if !errors.Is(err, model.ErrProviderFailure) && !errors.Is(err, access.ErrSource) &&
+				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				err = model.MarkInvalidRequest(err)
 			}
 			return nil, err

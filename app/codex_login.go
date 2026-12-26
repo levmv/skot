@@ -35,6 +35,9 @@ func (application *Application) BeginBrowserLogin(ctx context.Context, provider 
 	if _, err := application.requireRuntime(); err != nil {
 		return nil, err
 	}
+	if application.config.external != nil {
+		return nil, errExternalCredentials
+	}
 	if strings.ToLower(strings.TrimSpace(provider)) != codexauth.Provider {
 		return nil, fmt.Errorf("%s does not support browser login", provider)
 	}

@@ -1,12 +1,14 @@
 package modelconfig
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/levmv/skot/internal/access"
 	productlimits "github.com/levmv/skot/internal/limits"
 	"github.com/levmv/skot/internal/modelhttp"
 	"github.com/levmv/skot/model"
@@ -18,6 +20,7 @@ import (
 )
 
 type BackendOptions struct {
+	External          access.Lookup
 	RequireCredential bool
 	UseEnvironment    bool
 	HTTPClient        *http.Client
@@ -49,7 +52,7 @@ func Info(route Route) (model.Info, error) {
 	}, nil
 }
 
-func BuildBackend(route Route, credentials CredentialStore, options BackendOptions) (model.Backend, *transport.Connection, error) {
+func BuildBackend(ctx context.Context, route Route, credentials CredentialStore, options BackendOptions) (model.Backend, *transport.Connection, error) {
 	options.APIKey = strings.TrimSpace(options.APIKey)
 	if route.Provider == "openai-codex" && options.APIKey != "" {
 		return nil, nil, model.MarkInvalidRequest(errors.New("openai-codex requires OAuth credentials, not an API key"))
@@ -57,21 +60,10 @@ func BuildBackend(route Route, credentials CredentialStore, options BackendOptio
 	if !KnownAPI(route.API) {
 		return nil, nil, model.MarkInvalidRequest(fmt.Errorf("unsupported model API %q", route.API))
 	}
-	environment := ProviderEnvironment(route.Provider)
-	if route.CredentialEnvironment != nil {
-		environment = *route.CredentialEnvironment
-	}
-	if options.RequireCredential && options.APIKey == "" && (!route.CustomEndpoint || route.CredentialRequired) && !route.Credentialless {
-		token, _, err := credentialForEnvironment(credentials, route.Provider, options.UseEnvironment, environment)
-		if err != nil {
-			return nil, nil, err
-		}
-		if token == "" {
-			return nil, nil, model.MarkInvalidRequest(missingProviderCredentialErrorForEnvironment(route.Provider, route.URI, environment))
-		}
-	}
 	bearer := BearerAuthorizer{
-		Store: credentials, Provider: route.Provider, ModelURI: route.URI, AllowMissing: route.CustomEndpoint && !route.CredentialRequired || route.Credentialless, APIKey: options.APIKey,
+		Provider: route.Provider, ModelURI: route.URI,
+		External: options.External, Store: credentials, APIKey: options.APIKey,
+		AllowMissing:   route.CustomEndpoint && !route.CredentialRequired || route.Credentialless,
 		UseEnvironment: options.UseEnvironment, Environment: route.CredentialEnvironment,
 	}
 	var authorizer transport.Authorizer = bearer
@@ -79,7 +71,7 @@ func BuildBackend(route Route, credentials CredentialStore, options BackendOptio
 		if route.CustomEndpoint || route.API != Responses {
 			return nil, nil, model.MarkInvalidRequest(errors.New("openai-codex requires the ChatGPT Codex endpoint and Responses API"))
 		}
-		authorizer = CodexAuthorizer{Store: credentials, ModelURI: route.URI, Client: options.HTTPClient, Masker: options.Masker}
+		authorizer = CodexAuthorizer{External: options.External, Store: credentials, ModelURI: route.URI, Client: options.HTTPClient, Masker: options.Masker}
 		options.HTTPClient = CodexHTTPClient(options.HTTPClient)
 	}
 	switch route.API {
@@ -91,7 +83,17 @@ func BuildBackend(route Route, credentials CredentialStore, options BackendOptio
 	if route.AuthNone && options.APIKey == "" {
 		authorizer = nil
 	}
-	return BuildConfiguredBackend(route, options.HTTPClient, authorizer)
+	backend, connection, err := BuildConfiguredBackend(route, options.HTTPClient, authorizer)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Validate the entire route before asking an external owner for access.
+	if options.RequireCredential && authorizer != nil && !bearer.AllowMissing {
+		if _, err := bearer.token(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	return backend, connection, nil
 }
 
 // BuildConfiguredBackend assembles a fully specified route without consulting

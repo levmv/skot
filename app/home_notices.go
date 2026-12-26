@@ -8,9 +8,12 @@ import (
 
 // Permission bits alone do not establish whether the user trusts a shared
 // group or a mount's permission mapping. Report them once during startup.
-func homePermissionNotices(home string, interactive bool) []string {
+func homePermissionNotices(home string, interactive, credentials bool) []string {
 	var notices []string
-	names := []string{"", "config.json", "store.bin", "tools.json"}
+	names := []string{"", "config.json", "tools.json"}
+	if credentials {
+		names = append(names, "store.bin")
+	}
 	if interactive {
 		names = append(names, "interactive.json")
 	}

@@ -86,7 +86,7 @@ func TestBrowserLoginBindsCodeToPKCEAndState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !tokens.Valid() || tokens.NeedsRefresh() || tokens.AccountID != "account-1" || tokens.Residency != "eu" || tokens.RefreshToken != "private-refresh" {
+	if !tokens.Valid() || tokens.NeedsRefresh(time.Minute) || tokens.AccountID != "account-1" || tokens.Residency != "eu" || tokens.RefreshToken != "private-refresh" {
 		t.Fatal("browser login did not produce usable account credentials")
 	}
 }

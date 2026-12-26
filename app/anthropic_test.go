@@ -80,7 +80,7 @@ data: {"type":"message_stop"}
 `)),
 				}, nil
 			})}
-			backend, _, err := modelconfig.BuildBackend(route, nil, modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true, HTTPClient: client})
+			backend, _, err := modelconfig.BuildBackend(t.Context(), route, nil, modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true, HTTPClient: client})
 			if err != nil {
 				t.Fatal(err)
 			}

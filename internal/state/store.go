@@ -106,6 +106,7 @@ type Store struct {
 	dir            string
 	path           string
 	credentialPath string
+	strictProfiles bool
 }
 
 func Open(home string) (*Store, error) {
@@ -121,15 +122,25 @@ func Open(home string) (*Store, error) {
 
 // ReadSettings reads application configuration without opening credentials.
 func ReadSettings(home string) (Settings, error) {
+	settings, _, err := ReadSettingsAndLegacyKeys(home)
+	return settings, err
+}
+
+// ReadSettingsAndLegacyKeys also reports ignored settings for interactive clients.
+func ReadSettingsAndLegacyKeys(home string) (Settings, []string, error) {
 	if err := inspectHome(home); err != nil {
-		return Settings{}, err
+		return Settings{}, nil, err
 	}
 	path := filepath.Join(home, "config.json")
 	if err := privatefs.InspectTrustedRegularFile(path, "config file"); err != nil {
-		return Settings{}, err
+		return Settings{}, nil, err
 	}
 	privatefs.TryRestrictPermissions(path)
-	return (&Store{path: path}).Settings()
+	document, err := (&Store{path: path}).loadConfig()
+	if err != nil {
+		return Settings{}, nil, err
+	}
+	return document.settings(), document.legacyInteractiveKeys(), nil
 }
 
 // OpenCredentials opens the credential store independently of application configuration.
@@ -219,6 +230,29 @@ func (store *Store) DeleteAPIKey(ctx context.Context, provider string) error {
 	})
 }
 
+// ForAccess returns a view that distinguishes a missing login from a broken
+// profile reference. Local callers can still repair such records with /login.
+func (store *Store) ForAccess() *Store {
+	return &Store{dir: store.dir, path: store.path, credentialPath: store.credentialPath, strictProfiles: true}
+}
+
+func (store *Store) profile(credentials credentialData, provider string) (CredentialProfile, error) {
+	name, configured := credentials.Defaults[provider]
+	profile, exists := credentials.Profiles[name]
+	if store.strictProfiles {
+		if !configured {
+			return CredentialProfile{}, nil
+		}
+		if name == "" || !exists || profile.Provider != provider {
+			return CredentialProfile{}, fmt.Errorf("invalid credential reference for %s", provider)
+		}
+	}
+	if normalizeProvider(profile.Provider) != provider {
+		return CredentialProfile{}, nil
+	}
+	return profile, nil
+}
+
 // Credential reads an atomic snapshot; the returned payload belongs to the
 // caller. Reads need no process lock because writes replace the whole file.
 func (store *Store) Credential(provider string) (CredentialProfile, error) {
@@ -226,12 +260,7 @@ func (store *Store) Credential(provider string) (CredentialProfile, error) {
 	if err != nil {
 		return CredentialProfile{}, err
 	}
-	provider = normalizeProvider(provider)
-	profile := credentials.Profiles[credentials.Defaults[provider]]
-	if normalizeProvider(profile.Provider) != provider {
-		return CredentialProfile{}, nil
-	}
-	return profile, nil
+	return store.profile(credentials, normalizeProvider(provider))
 }
 
 // UpdateCredential serializes read/modify/write across processes, including a
@@ -260,9 +289,9 @@ func (store *Store) UpdateCredential(ctx context.Context, provider string, updat
 		return err
 	}
 	name := credentials.Defaults[provider]
-	before := credentials.Profiles[name]
-	if normalizeProvider(before.Provider) != provider {
-		before = CredentialProfile{}
+	before, err := store.profile(credentials, provider)
+	if err != nil {
+		return err
 	}
 	input := before
 	input.Payload = bytes.Clone(before.Payload)

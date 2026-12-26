@@ -24,6 +24,7 @@ func (m *screenModel) refreshProviderStatuses() error {
 }
 
 func (m *screenModel) openStartupLoginPicker() {
+	statusErr := m.refreshProviderStatuses()
 	currentModel := m.agent.CurrentModel()
 	for _, choice := range m.modelChoices {
 		if modelconfig.SameModelURI(choice.URI, currentModel) && choice.Unavailable {
@@ -31,8 +32,8 @@ func (m *screenModel) openStartupLoginPicker() {
 			return
 		}
 	}
-	if err := m.refreshProviderStatuses(); err != nil {
-		m.addBlock(screenBlockError, "credentials: "+err.Error())
+	if statusErr != nil {
+		m.addBlock(screenBlockError, "credentials: "+statusErr.Error())
 		return
 	}
 	provider := modelProvider(currentModel)
@@ -72,9 +73,23 @@ func (m *screenModel) openStartupLoginPicker() {
 	m.picker.startupLogin = true
 }
 
+func (m *screenModel) showExternalCredentials() bool {
+	for _, status := range m.providers {
+		if status.Source == "external" {
+			m.composer.reset()
+			m.addBlock(screenBlockSystem, "provider credentials are managed externally")
+			return true
+		}
+	}
+	return false
+}
+
 func (m *screenModel) openLoginPicker() {
 	if err := m.refreshProviderStatuses(); err != nil {
 		m.addBlock(screenBlockError, "login: "+err.Error())
+		return
+	}
+	if m.showExternalCredentials() {
 		return
 	}
 	modelItems := make([]pickerItem, 0, len(m.providers))
@@ -109,6 +124,9 @@ func (m *screenModel) openLogoutPicker() {
 		m.addBlock(screenBlockError, "logout: "+err.Error())
 		return
 	}
+	if m.showExternalCredentials() {
+		return
+	}
 	var items []pickerItem
 	for _, status := range m.providers {
 		if status.Source == "auth store" {
@@ -127,6 +145,9 @@ func (m *screenModel) startProviderLogin(provider string, pending modelSelection
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if err := m.refreshProviderStatuses(); err != nil {
 		m.addBlock(screenBlockError, "login: "+err.Error())
+		return nil
+	}
+	if m.showExternalCredentials() {
 		return nil
 	}
 	for _, status := range m.providers {
@@ -210,6 +231,10 @@ func credentialSourceDescription(source string) string {
 		return "stored credential"
 	case "environment override":
 		return "environment credential"
+	case "external":
+		return "managed externally"
+	case "not required":
+		return "no credentials required"
 	case "none":
 		return "login required"
 	default:
@@ -218,6 +243,9 @@ func credentialSourceDescription(source string) string {
 }
 
 func (m *screenModel) logoutProvider(provider string) tea.Cmd {
+	if m.showExternalCredentials() {
+		return nil
+	}
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	client := m.agent
 	return m.startCredentialUpdate(provider, true, modelSelection{}, func(ctx context.Context) error {

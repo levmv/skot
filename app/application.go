@@ -42,6 +42,7 @@ type Application struct {
 type applicationConfig struct {
 	modelRegistry        *modelconfig.Registry
 	settings             *state.Store
+	external             *accessCache
 	interactive          *state.InteractiveStore
 	tools                []agent.Tool
 	programDeclarations  []workspacetools.ProgramTool
@@ -207,14 +208,7 @@ func (application *Application) switchModel(ctx context.Context, uri, effort, ap
 			return model.MarkInvalidRequest(err)
 		}
 	}
-	modelInfo, err := modelconfig.Info(route)
-	if err != nil {
-		return model.MarkInvalidRequest(err)
-	}
-	backend, _, err := modelconfig.BuildBackend(route, application.config.settings, modelconfig.BackendOptions{
-		UseEnvironment: true, RequireCredential: true, Masker: application.config.masker,
-		HTTPClient: application.config.network.model,
-	})
+	modelInfo, backend, err := application.config.modelForRoute(ctx, route, true)
 	if err != nil {
 		return err
 	}
@@ -512,7 +506,7 @@ func (application *Application) CurrentScope() string {
 }
 
 func (application *Application) ProviderStatuses() ([]ProviderStatus, error) {
-	return providerStatuses(application.config.settings, application.config.modelRegistry)
+	return providerStatuses(application.config.settings, application.config.modelRegistry, application.config.external != nil)
 }
 
 func (application *Application) Login(ctx context.Context, provider, token string) error {
@@ -541,6 +535,9 @@ func (application *Application) updateCredential(ctx context.Context, provider s
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if application.config.external != nil {
+		return errExternalCredentials
 	}
 	settings := application.config.settings
 	if settings == nil {
@@ -666,10 +663,9 @@ func (application *Application) installSession(ctx context.Context, journal *ses
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	baseURL, contextWindow := application.config.baseURL, application.config.contextWindow
 	retryBudget, streamIdleTimeout := application.config.retryBudget, application.config.streamIdleTimeout
 	maxToolIterations := application.config.maxToolIterations
-	settings, masker := application.config.settings, application.config.masker
+	masker := application.config.masker
 	root, systemPrompt := application.config.root, application.config.systemPrompt
 	systemPromptExplicit := application.config.systemPromptExplicit
 	tools := append([]agent.Tool(nil), application.config.tools...)
@@ -687,7 +683,7 @@ func (application *Application) installSession(ctx context.Context, journal *ses
 		currentRuntime = currentSession.runtime
 	}
 	application.mu.RUnlock()
-	if currentSession == nil || settings == nil || processes == nil {
+	if currentSession == nil || processes == nil {
 		return errors.New("application is closed")
 	}
 	if currentRuntime == nil {
@@ -717,14 +713,7 @@ func (application *Application) installSession(ctx context.Context, journal *ses
 		return fmt.Errorf("load project instructions: %w", err)
 	}
 	builder := runtimeBuilder{
-		modelRegistry:     application.config.modelRegistry,
-		baseURL:           baseURL,
-		modelAPI:          application.config.modelAPI,
-		contextWindow:     contextWindow,
-		credentials:       settings,
-		masker:            masker,
-		metadataLookup:    application.config.metadataLookup,
-		httpClient:        application.config.network.model,
+		config:            &application.config,
 		tools:             tools,
 		programTools:      programTools,
 		applicationBuild:  application.config.applicationBuild,
@@ -822,10 +811,13 @@ func (application *Application) Close() error {
 	processes := application.state.processes
 	children := application.state.children
 	application.state.session = nil
+	application.state.accountQuota = accountQuotaCache{generation: application.state.accountQuota.generation + 1}
 	application.state.processes = nil
 	application.state.children = nil
 	application.mu.Unlock()
+	// Children waiting for credentials must observe their run cancellation.
 	childErr := children.Close()
+	application.config.external.close()
 	var processErr error
 	if processes != nil {
 		processErr = processes.Close()

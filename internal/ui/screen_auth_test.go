@@ -635,3 +635,26 @@ func TestModelCommandKeepsRememberedContextForSingleAPIModel(t *testing.T) {
 		t.Fatalf("selected model = %q, context = %d", fake.model, fake.modelContext)
 	}
 }
+
+func TestExternallyManagedAccessNeverPromptsForLogin(t *testing.T) {
+	fake := &fakeAgent{
+		model:     "deepseek/model",
+		providers: []ProviderStatus{{Name: "deepseek", Source: "external"}, {Name: "openai-codex", Source: "external"}},
+	}
+	screen := testScreenModel(t, fake)
+	if screen.picker.active() || screen.loginProvider != "" {
+		t.Fatal("startup prompted for credentials")
+	}
+	// A restored model can be unavailable before the first credential command.
+	fake.modelChoices = []ModelChoice{{URI: fake.model, Unavailable: true}}
+	screen = testScreenModel(t, fake)
+	for _, command := range []string{"/logout deepseek", "/login", "/logout", "/login openai-codex"} {
+		screen.composer.setValue(command)
+		before := len(screen.transcript.blocks)
+		screen, _ = screen.submitInput()
+		if screen.picker.active() || screen.loginProvider != "" || len(screen.transcript.blocks) == before ||
+			screen.transcript.blocks[before].kind != screenBlockSystem || !strings.Contains(screen.transcript.blocks[before].text, "externally") {
+			t.Errorf("expected external credential notice for %s", command)
+		}
+	}
+}

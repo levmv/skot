@@ -132,7 +132,8 @@ type childSupervisor struct {
 	configured          bool
 	closed              bool
 	children            map[string]map[string]*childAgent
-	loaded              map[string]bool
+	loaded              map[string]uint64 // Parent generation changes on each reload.
+	nextGeneration      uint64
 	change              chan struct{}
 	lifetime            context.Context
 	cancel              context.CancelFunc
@@ -164,7 +165,7 @@ func newChildSupervisor(home string, registry *modelconfig.Registry, configuredM
 	lifetime, cancel := context.WithCancel(context.Background())
 	return &childSupervisor{
 		home: home, allowedModels: allowed,
-		children: make(map[string]map[string]*childAgent), loaded: make(map[string]bool),
+		children: make(map[string]map[string]*childAgent), loaded: make(map[string]uint64),
 		running: make(map[string][]ChildAgentRun),
 		change:  make(chan struct{}), lifetime: lifetime, cancel: cancel,
 	}, nil
@@ -433,32 +434,85 @@ func validateChildPrompt(prompt string) error {
 	return nil
 }
 
+type childSelection struct {
+	model, effort, api string
+	contextWindow      int
+}
+
+func (supervisor *childSupervisor) startSelectionLocked(parentID, requestedModel string) (childSelection, error) {
+	if len(supervisor.children[parentID]) >= maxChildrenPerParent {
+		return childSelection{}, fmt.Errorf("child agent limit reached (%d per session)", maxChildrenPerParent)
+	}
+	if supervisor.activeLimitReached(parentID) {
+		return childSelection{}, fmt.Errorf("active child agent limit reached (%d)", maxActiveChildren)
+	}
+	model, effort, err := supervisor.childModelLocked(requestedModel)
+	if err != nil {
+		return childSelection{}, err
+	}
+	return childSelection{
+		model: model, effort: effort, api: supervisor.selectionAPILocked(model),
+		contextWindow: supervisor.selectionContextWindowLocked(model),
+	}, nil
+}
+
 func (supervisor *childSupervisor) start(ctx context.Context, parentID, prompt, requestedModel string) (*childAgent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	supervisor.mu.Lock()
-	defer supervisor.mu.Unlock()
 	if err := supervisor.requireReadyLocked(); err != nil {
+		supervisor.mu.Unlock()
 		return nil, err
 	}
 	if err := supervisor.loadParentLocked(ctx, parentID); err != nil {
+		supervisor.mu.Unlock()
 		return nil, err
 	}
-	group := supervisor.children[parentID]
-	if len(group) >= maxChildrenPerParent {
-		return nil, fmt.Errorf("child agent limit reached (%d per session)", maxChildrenPerParent)
-	}
-	if supervisor.activeLimitReached(parentID) {
-		return nil, fmt.Errorf("active child agent limit reached (%d)", maxActiveChildren)
-	}
-	model, effort, err := supervisor.childModelLocked(requestedModel)
+	generation := supervisor.loaded[parentID]
+	builder := supervisor.builder
+	selection, err := supervisor.startSelectionLocked(parentID, requestedModel)
+	supervisor.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	child, err := supervisor.createChildLocked(ctx, parentID, model, effort)
+
+	// Route discovery and credential lookup may wait for a remote host. Only
+	// prepare the model here, so the runtime gets the latest filesystem scope.
+	params := runtimeBuildParams{
+		modelURI: selection.model, reasoningEffort: selection.effort,
+		modelSelectionAPI: selection.api, selectionContext: selection.contextWindow,
+		requireCredential: true,
+	}
+	info, backend, err := builder.resolveRestored(ctx, params)
 	if err != nil {
 		return nil, err
+	}
+
+	supervisor.mu.Lock()
+	defer supervisor.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := supervisor.requireReadyLocked(); err != nil {
+		return nil, err
+	}
+	if supervisor.loaded[parentID] != generation {
+		return nil, errors.New("parent session was released")
+	}
+	current, err := supervisor.startSelectionLocked(parentID, requestedModel)
+	if err != nil {
+		return nil, err
+	}
+	if current != selection {
+		return nil, errors.New("child model changed during startup")
+	}
+	child, err := supervisor.createChildLocked(parentID, params, info, backend)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, discardNewChild(child))
 	}
 	if err := supervisor.launchLocked(child, agent.Input{Text: prompt, ReadOnlyPaths: agent.ToolReadOnlyPaths(ctx)}); err != nil {
 		return nil, errors.Join(err, cancelAndDiscardNewChild(child))
@@ -466,7 +520,7 @@ func (supervisor *childSupervisor) start(ctx context.Context, parentID, prompt, 
 	if err := publishNewChild(child); err != nil {
 		return nil, errors.Join(err, cancelAndDiscardNewChild(child))
 	}
-	group[child.metadata.AgentID] = child
+	supervisor.children[parentID][child.metadata.AgentID] = child
 	supervisor.publishRunLocked(child)
 	return child, nil
 }
@@ -519,7 +573,7 @@ func (supervisor *childSupervisor) childModelLocked(requested string) (string, s
 	return model, modelconfig.DefaultReasoningEffort, nil
 }
 
-func (supervisor *childSupervisor) createChildLocked(ctx context.Context, parentID, model, effort string) (*childAgent, error) {
+func (supervisor *childSupervisor) createChildLocked(parentID string, params runtimeBuildParams, info modelapi.Info, backend modelapi.Backend) (*childAgent, error) {
 	agentID, err := newChildID("agent", 8)
 	if err != nil {
 		return nil, err
@@ -539,7 +593,7 @@ func (supervisor *childSupervisor) createChildLocked(ctx context.Context, parent
 	}
 	metadata := childMetadata{
 		Version: childMetadataVersion, AgentID: agentID, ParentSessionID: parentID,
-		SessionID: sessionID, Model: model, ReasoningEffort: effort, CreatedAt: time.Now().UTC(),
+		SessionID: sessionID, Model: params.modelURI, ReasoningEffort: params.reasoningEffort, CreatedAt: time.Now().UTC(),
 	}
 	if err := writeChildMetadata(stagingDir, metadata); err != nil {
 		_ = os.Remove(stagingDir)
@@ -552,12 +606,8 @@ func (supervisor *childSupervisor) createChildLocked(ctx context.Context, parent
 		_ = os.Remove(stagingDir)
 		return nil, fmt.Errorf("open child agent journal: %w", err)
 	}
-	runtime, err := supervisor.builder.build(ctx, runtimeBuildParams{
-		journal: journal, sessionID: sessionID, modelURI: model, reasoningEffort: effort,
-		modelSelectionAPI: supervisor.selectionAPILocked(model),
-		selectionContext:  supervisor.selectionContextWindowLocked(model),
-		instructions:      supervisor.instructions, modelOptions: modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true},
-	})
+	params.journal, params.sessionID, params.instructions = journal, sessionID, supervisor.instructions
+	runtime, err := supervisor.builder.newRuntime(params, info, backend)
 	if err != nil {
 		child := &childAgent{metadata: metadata, dir: stagingDir, journal: journal}
 		return nil, errors.Join(err, discardNewChild(child))
@@ -838,18 +888,13 @@ func (supervisor *childSupervisor) loadParentLocked(ctx context.Context, parentI
 }
 
 func (supervisor *childSupervisor) loadParentWithLocked(ctx context.Context, parentID string, builder runtimeBuilder, instructions string) error {
-	if supervisor.loaded[parentID] {
+	if supervisor.loaded[parentID] != 0 {
 		return nil
 	}
 	group := make(map[string]*childAgent)
 	dir := filepath.Join(supervisor.home, "agents", parentID)
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		supervisor.children[parentID] = group
-		supervisor.loaded[parentID] = true
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("list child agents: %w", err)
 	}
 	for _, entry := range entries {
@@ -866,7 +911,8 @@ func (supervisor *childSupervisor) loadParentWithLocked(ctx context.Context, par
 		group[entry.Name()] = child
 	}
 	supervisor.children[parentID] = group
-	supervisor.loaded[parentID] = true
+	supervisor.nextGeneration++
+	supervisor.loaded[parentID] = supervisor.nextGeneration
 	return nil
 }
 
@@ -1299,7 +1345,7 @@ func (supervisor *childSupervisor) Close() error {
 	supervisor.cancel()
 	groups := supervisor.children
 	supervisor.children = make(map[string]map[string]*childAgent)
-	supervisor.loaded = make(map[string]bool)
+	supervisor.loaded = make(map[string]uint64)
 	supervisor.signalLocked()
 	supervisor.mu.Unlock()
 	var closeErr error

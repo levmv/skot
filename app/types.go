@@ -43,6 +43,11 @@ type ModelConfig = provider.ModelConfig
 type Config struct {
 	// Providers adds to models.json's providers, overriding only specified fields.
 	Providers map[string]ProviderConfig
+	// AccessSource exclusively supplies model and web service credentials.
+	// Skot skips local logins and environment keys, sharing one in-memory cache
+	// across sessions and child agents. Reopen to pick up manual changes to
+	// keys or permissions. OAuth tokens refresh on demand. The caller owns the source.
+	AccessSource provider.AccessSource
 	// Version identifies the host application build. VCS provenance is obtained
 	// from Go build information when available.
 	Version                 string

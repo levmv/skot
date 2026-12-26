@@ -122,7 +122,7 @@ func TestOpenCodeGoCredentialUsesSubscriptionEnvironmentAndLoginURL(t *testing.T
 	if err != nil || token != "subscription-key" || source != "environment override" {
 		t.Fatalf("credential = %q/%q, %v", token, source, err)
 	}
-	statuses, err := providerStatuses(nil, nil)
+	statuses, err := providerStatuses(nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestAnthropicCredentialUsesNativeEnvironmentAndLoginURL(t *testing.T) {
 	if err != nil || token != "native-key" || source != "environment override" {
 		t.Fatalf("credential = %q/%q, %v", token, source, err)
 	}
-	statuses, err := providerStatuses(nil, nil)
+	statuses, err := providerStatuses(nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,13 +165,13 @@ func TestModelCanBeBuiltWithoutCredentialForInteractiveLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DEEPSEEK_API_KEY", "")
-	if _, _, err := modelconfig.BuildBackend(testResolvedRoute(t, "deepseek/test", "", "", 0), store, modelconfig.BackendOptions{UseEnvironment: true}); err != nil {
+	if _, _, err := modelconfig.BuildBackend(t.Context(), testResolvedRoute(t, "deepseek/test", "", "", 0), store, modelconfig.BackendOptions{UseEnvironment: true}); err != nil {
 		t.Fatalf("interactive model build: %v", err)
 	}
-	if _, _, err := modelconfig.BuildBackend(testResolvedRoute(t, "deepseek/test", "", "", 0), store, modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true}); err == nil || !strings.Contains(err.Error(), "/login deepseek") || !errors.Is(err, model.ErrInvalidRequest) {
+	if _, _, err := modelconfig.BuildBackend(t.Context(), testResolvedRoute(t, "deepseek/test", "", "", 0), store, modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true}); err == nil || !strings.Contains(err.Error(), "/login deepseek") || !errors.Is(err, model.ErrInvalidRequest) {
 		t.Fatalf("one-shot missing credential error = %v", err)
 	}
-	if _, _, err := modelconfig.BuildBackend(testResolvedRoute(t, "deepseek/test", "", "https://gateway.example/v1", 0), store, modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true}); err != nil {
+	if _, _, err := modelconfig.BuildBackend(t.Context(), testResolvedRoute(t, "deepseek/test", "", "https://gateway.example/v1", 0), store, modelconfig.BackendOptions{UseEnvironment: true, RequireCredential: true}); err != nil {
 		t.Fatalf("custom endpoint model build: %v", err)
 	}
 }
@@ -223,7 +223,7 @@ func TestProviderStatusesReportCredentialSource(t *testing.T) {
 	if err := store.SetAPIKey(t.Context(), "deepseek", "stored"); err != nil {
 		t.Fatal(err)
 	}
-	statuses, err := providerStatuses(store, nil)
+	statuses, err := providerStatuses(store, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,16 +70,20 @@ func (application *Application) refreshAccountQuota(ctx context.Context, client 
 	if provider != codexauth.Provider {
 		return nil
 	}
-	tokens, err := modelconfig.StoredCodexTokens(application.config.settings)
-	if err != nil || !tokens.Valid() {
-		application.invalidateAccountQuota()
-		return err
+	external := application.config.external
+	var credential [sha256.Size]byte
+	if external == nil {
+		tokens, err := modelconfig.StoredCodexTokens(application.config.settings)
+		if err != nil || !tokens.Valid() {
+			application.invalidateAccountQuota()
+			return err
+		}
+		credential = sha256.Sum256([]byte(tokens.AccessToken))
 	}
-	credential := sha256.Sum256([]byte(tokens.AccessToken))
 	now := time.Now()
 	application.mu.Lock()
 	cache := &application.state.accountQuota
-	if cache.credential != credential {
+	if external == nil && cache.credential != credential {
 		*cache = accountQuotaCache{credential: credential, generation: cache.generation + 1}
 	}
 	if now.Sub(cache.attempted) < accountQuotaRefreshInterval {
@@ -95,6 +99,9 @@ func (application *Application) refreshAccountQuota(ctx context.Context, client 
 	authorizer := modelconfig.CodexAuthorizer{
 		Store: application.config.settings, ModelURI: model, Client: client, Masker: application.config.masker,
 	}
+	if external != nil {
+		authorizer.External = external.lookup
+	}
 	quota, usedCredential, err := readCodexAccountQuota(ctx, authorizer)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -102,17 +109,21 @@ func (application *Application) refreshAccountQuota(ctx context.Context, client 
 		}
 		return errors.New(application.config.masker.Redact(err.Error()))
 	}
-	// Refresh may have rotated the token. A different login or logout while the
-	// request was running makes its result obsolete, even if HTTP succeeded.
-	current, err := modelconfig.StoredCodexTokens(application.config.settings)
-	if err != nil || !current.Valid() || sha256.Sum256([]byte(current.AccessToken)) != usedCredential {
-		return err
+	if external == nil {
+		// Refresh may have rotated the token. A different login or logout while the
+		// request was running makes its result obsolete, even if HTTP succeeded.
+		current, err := modelconfig.StoredCodexTokens(application.config.settings)
+		if err != nil || !current.Valid() || sha256.Sum256([]byte(current.AccessToken)) != usedCredential {
+			return err
+		}
 	}
 	application.mu.Lock()
 	defer application.mu.Unlock()
 	if application.state.session != nil && application.state.accountQuota.generation == generation {
 		application.state.accountQuota.value = quota
-		application.state.accountQuota.credential = usedCredential
+		if external == nil {
+			application.state.accountQuota.credential = usedCredential
+		}
 	}
 	return nil
 }
@@ -121,4 +132,14 @@ func (application *Application) invalidateAccountQuota() {
 	application.mu.Lock()
 	defer application.mu.Unlock()
 	application.state.accountQuota = accountQuotaCache{generation: application.state.accountQuota.generation + 1}
+}
+
+// External access stays tied to the same account through bearer token rotation.
+// Discard stale observations without allowing another immediate refresh.
+func (application *Application) clearExternalQuota() {
+	application.mu.Lock()
+	defer application.mu.Unlock()
+	cache := &application.state.accountQuota
+	cache.value = AccountQuotas{}
+	cache.generation++
 }

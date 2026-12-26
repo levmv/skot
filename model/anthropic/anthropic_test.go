@@ -168,6 +168,35 @@ func TestCompleteStreamsContentToolsAndUsage(t *testing.T) {
 	})
 }
 
+func TestCompleteStreamsToolInputAfterEmptyObjectWithWhitespace(t *testing.T) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "text/event-stream")
+		// Write the start event directly so marshaling doesn't compact the placeholder.
+		_, _ = io.WriteString(writer, `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read","input":{ }}}`+"\n\n")
+		for _, event := range []map[string]any{
+			{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": `{"path":`}},
+			{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": `"first"}`}},
+			{"type": "content_block_stop", "index": 0},
+			{"type": "content_block_start", "index": 1, "content_block": map[string]any{"type": "tool_use", "id": "toolu_2", "name": "read", "input": map[string]any{"path": "second"}}},
+			{"type": "content_block_stop", "index": 1},
+			{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use"}},
+			{"type": "message_stop"},
+		} {
+			writeSSEEvent(t, writer, event)
+		}
+	}))
+	response, err := newTestServerBackend(t, server, "").Complete(t.Context(), model.Request{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Items) != 2 || response.Items[0].ToolCall == nil || response.Items[1].ToolCall == nil {
+		t.Fatalf("items = %#v", response.Items)
+	}
+	if first, second := response.Items[0].ToolCall.RawArguments, response.Items[1].ToolCall.RawArguments; first != `{"path":"first"}` || second != `{"path":"second"}` {
+		t.Fatalf("tool arguments = %q, %q", first, second)
+	}
+}
+
 func TestCompleteStreamsInitialTextAndDistinctBlocks(t *testing.T) {
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "text/event-stream")

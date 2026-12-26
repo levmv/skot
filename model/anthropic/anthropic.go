@@ -3,6 +3,7 @@
 package anthropic
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -204,8 +205,8 @@ func (backend *Backend) Complete(ctx context.Context, request modelapi.Request, 
 			block.reasoning.WriteString(event.ContentBlock.Thinking)
 			block.signature.WriteString(event.ContentBlock.Signature)
 			block.data = event.ContentBlock.Data.Clone()
-			if len(event.ContentBlock.Input) != 0 && string(event.ContentBlock.Input) != "{}" {
-				block.arguments.Write(event.ContentBlock.Input)
+			if input := event.ContentBlock.Input; len(input) != 0 && !isToolInputPlaceholder(input) {
+				block.arguments.Write(input)
 			}
 			blocks[event.Index] = block
 			switch block.kind {
@@ -285,6 +286,12 @@ func (backend *Backend) Complete(ctx context.Context, request modelapi.Request, 
 		}
 	}
 	return modelapi.Response{Items: items, StopReason: stopReason}, nil
+}
+
+// The empty object preceding input_json_delta events can contain JSON whitespace.
+func isToolInputPlaceholder(input []byte) bool {
+	rest, ok := bytes.CutPrefix(input, []byte("{"))
+	return ok && bytes.Equal(bytes.TrimSpace(rest), []byte("}"))
 }
 
 // stopReasons is the closed set of Anthropic Messages stop reasons Skot

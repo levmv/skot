@@ -21,15 +21,12 @@ func TestAnthropicThinkingBindingIsScopedToReviewedRoute(t *testing.T) {
 		name, uri, baseURL string
 		wantBinding        bool
 	}{
-		{name: "native Fable", uri: "anthropic/claude-fable-5-1", wantBinding: true},
-		{name: "native Opus 5.5", uri: "anthropic/claude-opus-5-5", wantBinding: true},
-		{name: "native Sonnet 5.5", uri: "anthropic/claude-sonnet-5-5", wantBinding: true},
-		{name: "native Haiku 5.5", uri: "anthropic/claude-haiku-5-5", wantBinding: true},
-		{name: "native Opus", uri: "anthropic/claude-opus-5"},
+		{name: "native Opus 5.6", uri: "anthropic/claude-opus-5-6", wantBinding: true},
+		{name: "native Opus 5", uri: "anthropic/claude-opus-5"},
 		{name: "undeclared Claude", uri: "anthropic/claude-unreleased"},
 		{name: "Fable through a gateway", uri: "anthropic/claude-fable-5-1", baseURL: "https://gateway.example/v1", wantBinding: true},
 		{name: "OpenCode Go Haiku through a gateway", uri: "opencode-go/claude-haiku-5-5", baseURL: "https://gateway.example/go/v1", wantBinding: true},
-		{name: "compatible Messages", uri: "opencode-go/minimax-m3"},
+		{name: "MiniMax through Messages", uri: "opencode-go/minimax-m3"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			route, err := modelconfig.Resolve(test.uri, "", modelconfig.Overrides{BaseURL: test.baseURL}, modelconfig.Enrichment{})

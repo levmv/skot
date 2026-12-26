@@ -77,7 +77,7 @@ func TestOpenCodeGoRoutesUseDeclaredProtocolTraitsEndpointAndCredential(t *testi
 			},
 		},
 		{
-			name: "chat completions current-turn replay", uri: "opencode-go/kimi-k3", effort: "max",
+			name: "chat completions current-turn replay", uri: "opencode-go/step-5", effort: "max",
 			path: "/chat/completions", protocol: modelconfig.ChatCompletions,
 			baseURL:     "https://opencode.ai/inference/go/openai/v1",
 			request:     openCodeGoReplayRequest(),

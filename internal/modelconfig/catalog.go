@@ -127,6 +127,11 @@ var Catalog = []Spec{
 	// input limit (the full context window also includes output tokens).
 	// https://developers.openai.com/api/docs/guides/latest-model
 	{
+		URI: "openai/gpt-6.3-astra", Name: "GPT 6.3 Astra", API: Responses,
+		ContextWindow: 922_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
+	},
+	{
 		URI: "openai/gpt-6.2-astra", Name: "GPT 6.2 Astra", API: Responses,
 		ContextWindow: 922_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 		ResponsesTraits: &responsemodel.RouteTraits{ReasoningSummary: responsemodel.ReasoningSummaryAuto, EncryptedReasoning: true, PromptCacheKey: true, DeveloperInstructions: true},
@@ -165,6 +170,12 @@ var Catalog = []Spec{
 	// only the reasoning efforts sent in Responses requests.
 	// https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json
 	// https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/protocol/src/openai_models/reasoning_effort.rs
+	// The bundled catalog can still list models retired for ChatGPT sign-in.
+	// https://learn.chatgpt.com/docs/models
+	{
+		URI: "openai-codex/gpt-6.3-astra", Name: "ChatGPT · GPT 6.3 Astra", API: Responses,
+		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+	},
 	{
 		URI: "openai-codex/gpt-6.2-astra", Name: "ChatGPT · GPT 6.2 Astra", API: Responses,
 		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
@@ -194,20 +205,8 @@ var Catalog = []Spec{
 		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 	},
 	{
-		URI: "openai-codex/gpt-5.6-sol", Name: "ChatGPT · GPT 5.6 Sol", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
-	},
-	{
-		URI: "openai-codex/gpt-5.6-terra", Name: "ChatGPT · GPT 5.6 Terra", API: Responses,
-		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
-	},
-	{
 		URI: "openai-codex/gpt-5.6-luna", Name: "ChatGPT · GPT 5.6 Luna", API: Responses,
 		ContextWindow: 872_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
-	},
-	{
-		URI: "openai-codex/gpt-5.5", Name: "ChatGPT · GPT 5.5", API: Responses,
-		ContextWindow: 272_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh"},
 	},
 	// Native Flash exposes off/low/high/max. The thinking switch expresses off;
 	// enabled requests pair it with reasoning_effort.
@@ -237,6 +236,16 @@ var Catalog = []Spec{
 	// These models bind thinking signatures to the preceding conversation context.
 	// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
 	{
+		URI: "anthropic/claude-opus-5-6", Name: "Claude Opus 5.6", API: AnthropicMessages,
+		ContextWindow: 1_000_000, MaxOutputTokens: 128_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+		DropMismatchedThinking: true, Compatibility: Unverified,
+	},
+	{
+		URI: "anthropic/claude-sonnet-5-6", Name: "Claude Sonnet 5.6", API: AnthropicMessages,
+		ContextWindow: 1_000_000, MaxOutputTokens: 128_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+		DropMismatchedThinking: true, Compatibility: Unverified,
+	},
+	{
 		URI: "anthropic/claude-opus-5-5", Name: "Claude Opus 5.5", API: AnthropicMessages,
 		ContextWindow: 1_000_000, MaxOutputTokens: 128_000, ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 		DropMismatchedThinking: true, Compatibility: Unverified,
@@ -265,8 +274,24 @@ var Catalog = []Spec{
 	{URI: "openrouter/~x-ai/grok-latest", Name: "Grok Latest"},
 	{URI: "openrouter/~moonshotai/kimi-latest", Name: "Kimi Latest"},
 	{URI: "openrouter/~google/gemini-pro-latest", Name: "Gemini Pro Latest"},
+	// https://aistudio.google.com/docs/thinking
+	{
+		URI: "google/gemini-helium", Name: "Gemini Helium", API: Gemini,
+		ContextWindow:    1_048_576,
+		ReasoningEfforts: []string{"", "minimal", "low", "medium", "high", "xhigh"},
+	},
+	{
+		URI: "google/gemini-4-neon", Name: "Gemini Neon", API: Gemini,
+		ContextWindow:    1_048_576,
+		ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh"},
+	},
+	{
+		URI: "google/gemini-4-carbon", Name: "Gemini Carbon", API: Gemini,
+		ContextWindow:    1_048_576,
+		ReasoningEfforts: []string{"", "low", "medium", "high"},
+	},
 	// Availability, protocols, limits, and efforts:
-	// https://opencode.ai/inference/go/v1/models (2026-12-02).
+	// https://opencode.ai/inference/go/v1/models (2026-12-26).
 	{
 		URI: "opencode-go/gemini-4-argon", Name: "OpenCode Go · Gemini 4 Argon", API: Gemini,
 		ContextWindow:    1_048_576,
@@ -298,9 +323,27 @@ var Catalog = []Spec{
 		},
 	},
 	{
+		URI: "opencode-go/deepseek-v4.1-flash-fast", Name: "OpenCode Go · DeepSeek V4.1 Flash Fast", ContextWindow: 1_000_000,
+		ReasoningEfforts: []string{"", "low", "high", "max"},
+		ChatTraits: &chatcompletions.RouteTraits{
+			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
+			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
+		},
+	},
+	{
 		URI: "opencode-go/deepseek-v4-pro", Name: "OpenCode Go · DeepSeek V4 Pro", ContextWindow: 1_000_000,
 		ImageInputUnsupported: true,
 		ReasoningEfforts:      []string{"", "high", "max"},
+		ChatTraits: &chatcompletions.RouteTraits{
+			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
+			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
+		},
+	},
+	// Kimi K3 models preserve reasoning across user turns as well as tool calls.
+	// https://platform.kimi.ai/docs/guide/use-thinking-models
+	{
+		URI: "opencode-go/kimi-k3.2-flash", Name: "OpenCode Go · Kimi K3.2 Flash", ContextWindow: 1_048_576,
+		ReasoningEfforts: []string{"", "low", "high", "max"},
 		ChatTraits: &chatcompletions.RouteTraits{
 			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
 			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
@@ -311,7 +354,15 @@ var Catalog = []Spec{
 		ReasoningEfforts: []string{"", "low", "high", "max"},
 		ChatTraits: &chatcompletions.RouteTraits{
 			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
-			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
+			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
+		},
+	},
+	{
+		URI: "opencode-go/kimi-k3.1-pro-fast", Name: "OpenCode Go · Kimi K3.1 Pro Fast", ContextWindow: 1_048_576,
+		ReasoningEfforts: []string{"", "low", "high", "max"},
+		ChatTraits: &chatcompletions.RouteTraits{
+			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
+			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
 		},
 	},
 	{
@@ -319,7 +370,7 @@ var Catalog = []Spec{
 		ReasoningEfforts: []string{"", "max"},
 		ChatTraits: &chatcompletions.RouteTraits{
 			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
-			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
+			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
 		},
 	},
 	{
@@ -328,14 +379,29 @@ var Catalog = []Spec{
 		ResponsesTraits: &responsemodel.RouteTraits{},
 	},
 	{
-		URI: "opencode-go/muse-spark-1.3-contributor", Name: "OpenCode Go · Muse Spark 1.3 Contributor", API: Responses,
-		ContextWindow: 1_048_576, ReasoningEfforts: []string{"", "minimal", "low", "medium", "high", "xhigh"},
+		URI: "opencode-go/muse-ember-1.1", Name: "OpenCode Go · Muse Ember 1.1", API: Responses,
+		ContextWindow: 1_048_576, ReasoningEfforts: []string{"", "minimal", "low", "medium", "high", "xhigh", "max"},
 		ResponsesTraits: &responsemodel.RouteTraits{},
 	},
 	{
-		URI: "opencode-go/muse-spark-1.2-contributor", Name: "OpenCode Go · Muse Spark 1.2 Contributor", API: Responses,
-		ContextWindow: 1_048_576, ReasoningEfforts: []string{"", "minimal", "low", "medium", "high", "xhigh"},
+		URI: "opencode-go/subq-savant-1.5", Name: "OpenCode Go · SubQ Savant 1.5", API: Responses,
+		ContextWindow: 4_194_304, ReasoningEfforts: []string{"", "low", "high", "max"},
 		ResponsesTraits: &responsemodel.RouteTraits{},
+	},
+	{
+		URI: "opencode-go/subq-savant-1.4", Name: "OpenCode Go · SubQ Savant 1.4", API: Responses,
+		ContextWindow: 4_194_304, ReasoningEfforts: []string{"", "low", "high", "max"},
+		ResponsesTraits: &responsemodel.RouteTraits{},
+	},
+	// GLM-5.4 preserves prior turns' reasoning by default.
+	// https://docs.z.ai/guides/capabilities/thinking-mode
+	{
+		URI: "opencode-go/glm-5.4", Name: "OpenCode Go · GLM-5.4", ContextWindow: 1_000_000,
+		ReasoningEfforts: []string{"", "low", "high", "max"},
+		ChatTraits: &chatcompletions.RouteTraits{
+			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
+			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
+		},
 	},
 	{
 		URI: "opencode-go/glm-5.3-flash", Name: "OpenCode Go · GLM-5.3-Flash", ContextWindow: 1_000_000,
@@ -354,10 +420,18 @@ var Catalog = []Spec{
 			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
 		},
 	},
-	// This route reasons, but does not publish an optional effort vocabulary or
-	// a reasoning replay contract for this endpoint.
 	{
-		URI: "opencode-go/iceman-contributor-free", Name: "OpenCode Go · Iceman Contributor Free", ContextWindow: 262_144,
+		URI: "opencode-go/glm-5.3-fast", Name: "OpenCode Go · GLM-5.3 Fast", ContextWindow: 1_000_000,
+		ImageInputUnsupported: true,
+		ReasoningEfforts:      []string{"", "low", "high", "max"},
+		ChatTraits: &chatcompletions.RouteTraits{
+			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
+			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
+		},
+	},
+	// Iceman uses reasoning_details. Leave reasoning_content replay disabled.
+	{
+		URI: "opencode-go/iceman-contributor-free", Name: "OpenCode Go · Iceman Contributor Free", ContextWindow: 917_504,
 		ImageInputUnsupported: true,
 		ReasoningEfforts:      []string{""}, ChatTraits: &chatcompletions.RouteTraits{},
 	},
@@ -370,8 +444,11 @@ var Catalog = []Spec{
 	},
 	{
 		URI: "opencode-go/step-5", Name: "OpenCode Go · Step 5", ContextWindow: 1_000_000,
-		ReasoningEfforts: []string{""},
-		ChatTraits:       &chatcompletions.RouteTraits{ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn},
+		ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
+		ChatTraits: &chatcompletions.RouteTraits{
+			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
+			ReasoningReplay: chatcompletions.ReasoningReplayCurrentTurn,
+		},
 	},
 	// MiMo thinks by default and expects reasoning_content back across turns.
 	// https://mimo.mi.com/docs/en-US/usage-guide/passing-back-reasoning_content
@@ -404,23 +481,22 @@ var Catalog = []Spec{
 		},
 	},
 	{
-		URI: "opencode-go/hy4-flash", Name: "OpenCode Go · Hy4 Flash", ContextWindow: 983_040,
+		URI: "opencode-go/hy4-flash", Name: "OpenCode Go · Hy4.1 Flash", ContextWindow: 983_040,
 		ReasoningEfforts: []string{"", "none", "high"},
 		ChatTraits: &chatcompletions.RouteTraits{
 			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
 		},
 	},
+	// MiniMax M4 and M3.1 Flash use Chat Completions with cross-turn reasoning.
+	// https://platform.minimax.io/docs/api-reference/text-openai-api
 	{
-		URI: "opencode-go/hy3", Name: "OpenCode Go · Hy3", ContextWindow: 192_000,
-		ImageInputUnsupported: true,
-		ReasoningEfforts:      []string{"", "none", "low", "high"},
+		URI: "opencode-go/minimax-m4", Name: "OpenCode Go · MiniMax M4", ContextWindow: 1_000_000,
+		ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},
 		ChatTraits: &chatcompletions.RouteTraits{
 			ReasoningEffort: chatcompletions.ReasoningEffortTopLevel,
+			ReasoningReplay: chatcompletions.ReasoningReplayAllTurns,
 		},
 	},
-	// M3.1 Flash uses Chat Completions and preserves reasoning_content across
-	// turns, unlike the older MiniMax routes below which use Messages.
-	// https://platform.minimax.io/docs/api-reference/text-openai-api
 	{
 		URI: "opencode-go/minimax-m3.1-flash", Name: "OpenCode Go · MiniMax M3.1 Flash", ContextWindow: 1_000_000,
 		ReasoningEfforts: []string{"", "low", "medium", "high", "xhigh", "max"},

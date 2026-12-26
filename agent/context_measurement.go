@@ -60,7 +60,7 @@ func (state *State) restoreContextSamples(projection model.ItemProjection) {
 		// Its resulting delivery mode describes the successful request.
 		prefix := state.historyBefore(sample.requestStart)
 		request := prefix.contextRequest(prefix.modelItems(), true, projection)
-		sample.local = estimateContextReport(prefix, 0, request, 0, projection.OpaqueReasoningBytes).TotalInputTokens
+		sample.local = estimateContextReport(prefix, request, 0, projection.OpaqueReasoningBytes).TotalInputTokens
 		sample.localKnown = true
 		state.contextSamples[index] = sample
 	}

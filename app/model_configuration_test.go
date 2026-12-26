@@ -122,20 +122,20 @@ func TestConfiguredModelsSurviveSelectionAndSessionChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"agent_models":["router/Vendor/Model:fast"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeModels := func(window int) {
+	writeModels := func(window, threshold int) {
 		t.Helper()
 		raw := fmt.Sprintf(`{"providers":{"router":{
 			"base_url":%q,"api":"chat_completions","api_key_env":"SKOT_TEST_ROUTER_KEY",
 			"models":{
-				"Vendor/Model:fast":{"name":"My model","context_window":%d,"max_output_tokens":4096,"reasoning_efforts":["high","max"]},
+				"Vendor/Model:fast":{"name":"My model","context_window":%d,"compact_at":%d,"max_output_tokens":4096,"reasoning_efforts":["high","max"]},
 				"Vendor/model:fast":{"context_window":128000,"max_output_tokens":4096}
 			}
-		}}}`, server.URL+"/v1", window)
+		}}}`, server.URL+"/v1", window, threshold)
 		if err := os.WriteFile(filepath.Join(home, "models.json"), []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	writeModels(900_000)
+	writeModels(900_000, 600_000)
 	config := childTestConfig(home, root, "", true)
 	config.ModelURI, config.ContextWindow = upper, 0
 	config.RetryBudget = time.Second
@@ -155,7 +155,7 @@ func TestConfiguredModelsSurviveSelectionAndSessionChanges(t *testing.T) {
 	}) {
 		t.Fatal("configured display name or reasoning choices were lost")
 	}
-	run := func(wantModel string, wantWindow int) {
+	run := func(wantModel string, wantWindow, wantThreshold int) {
 		t.Helper()
 		result, err := application.Run(t.Context(), "hello", nil)
 		if err != nil || result.Answer != strings.TrimPrefix(wantModel, "router/") {
@@ -165,13 +165,18 @@ func TestConfiguredModelsSurviveSelectionAndSessionChanges(t *testing.T) {
 		if err != nil || saved.Configured == nil || saved.Configured.RuntimePolicy.ContextWindow != wantWindow {
 			t.Fatalf("configured context window: %+v, %v", saved.Configured, err)
 		}
+		report := application.SessionStatus().ContextReport
+		stored, ok := agent.ContextReportForState(saved, nil)
+		if !ok || report.CompactionThreshold != wantThreshold || stored.CompactionThreshold != wantThreshold {
+			t.Fatalf("live and saved thresholds = %d, %d, want %d", report.CompactionThreshold, stored.CompactionThreshold, wantThreshold)
+		}
 	}
-	run(upper, 900_000)
+	run(upper, 900_000, 600_000)
 	parentID := application.SessionID()
 	if err := application.SwitchModel(t.Context(), lower, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	run(lower, 128_000)
+	run(lower, 128_000, 102_400)
 	tool := childTestTool(t, application)
 	started := runChildTestTool(t, tool, parentID, childToolArgs{Action: "start", Prompt: "child", Model: upper})
 	var child childSnapshot
@@ -195,18 +200,18 @@ func TestConfiguredModelsSurviveSelectionAndSessionChanges(t *testing.T) {
 	if _, err := application.ClearSession(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	run(upper, 900_000)
+	run(upper, 900_000, 600_000)
 	if err := application.Close(); err != nil {
 		t.Fatal(err)
 	}
 	// A new configuration replaces remembered metadata when reopening the session.
-	writeModels(800_000)
+	writeModels(800_000, 500_000)
 	config.Resume, config.ResumePrefix = true, parentID
 	application, err = Open(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run(upper, 800_000)
+	run(upper, 800_000, 500_000)
 	if err := application.Close(); err != nil {
 		t.Fatal(err)
 	}

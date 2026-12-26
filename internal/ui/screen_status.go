@@ -13,7 +13,7 @@ import (
 
 const (
 	footerSeparator             = " · "
-	footerContextWarningPercent = 40
+	footerContextWarningPercent = 75
 )
 
 func (m *screenModel) refreshSessionStatus() {
@@ -59,7 +59,12 @@ func (m screenModel) statusReport(msg statusReportMsg, now time.Time) string {
 	report := m.sessionStatus.ContextReport
 	out.WriteString("\n\nContext")
 	if report.Window > 0 {
-		out.WriteString(" · " + contextPercentLabel(report) + " used")
+		out.WriteString(" · " + contextPercentLabel(report))
+		if report.CompactionThreshold > 0 && report.CompactionThreshold < report.InputLimit {
+			out.WriteString(" of " + formatTokenCount(report.CompactionThreshold) + " auto-compaction threshold")
+		} else {
+			out.WriteString(" used")
+		}
 	}
 	out.WriteString("\n  " + strings.ReplaceAll(formatContextReport(report), "\n", "\n  "))
 	out.WriteString("\n\n" + msg.usage)
@@ -208,9 +213,10 @@ func contextUsagePercent(report agent.ContextReport) int {
 	if report.Window <= 0 {
 		return 0
 	}
-	// InputLimit is the automatic-compaction boundary, so 100% means the next
-	// request has exhausted its usable budget rather than the provider window.
-	limit := report.InputLimit
+	limit := report.CompactionThreshold
+	if limit <= 0 {
+		limit = report.InputLimit
+	}
 	if limit <= 0 {
 		limit = report.Window
 	}

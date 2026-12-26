@@ -22,8 +22,11 @@ const (
 // ContextReport is a tokenizer-independent estimate of the next model input.
 // Window zero means that no context window is known for the selected model.
 type ContextReport struct {
-	Window               int
-	InputLimit           int
+	Window     int
+	InputLimit int
+	// CompactionThreshold is the effective trigger for reducing older
+	// history. A request can exceed it and still fit within InputLimit.
+	CompactionThreshold  int
 	InstructionTokens    int
 	ToolTokens           int
 	SummaryTokens        int
@@ -136,40 +139,75 @@ type preparedRunRequest struct {
 
 func (runtime *Runtime) prepareRunRequestContext(ctx context.Context, live *stateReducer, spec runRequestSpec, emit EmitFunc) (preparedRunRequest, error) {
 	prepared := runtime.projectRunRequest(live.state, spec)
-	for prepared.report.Window > 0 && prepared.report.TotalInputTokens > prepared.report.InputLimit {
+	for prepared.report.Window > 0 && prepared.report.TotalInputTokens > prepared.report.CompactionThreshold {
+		required := prepared.report.TotalInputTokens > prepared.report.InputLimit
 		var err error
-		prepared, err = runtime.shrinkRunRequestOnce(ctx, live, spec, prepared, emit)
+		prepared, err = runtime.shrinkRunRequestOnce(ctx, live, spec, prepared, required, emit)
 		if err != nil {
+			if !required {
+				return prepared, err
+			}
 			attached := 0
 			if live.state.hasInputContext() {
 				attached = estimateItemsTokens(live.state.modelItemsFromSequence(live.state.LastSequence+1, nil))
 			}
 			return prepared, &ContextLimitError{Report: prepared.report, AttachedTokens: attached, Cause: err}
 		}
+		// Moving to a smaller window can take several mandatory passes.
+		// Allow one optional pass once the request fits, even if it does
+		// not get below the threshold.
+		if !required && prepared.report.TotalInputTokens <= prepared.report.InputLimit {
+			break
+		}
 	}
 	return prepared, nil
 }
 
-// shrinkRunRequestOnce advances durable context maintenance by one step on a
-// successful return. Cheap pruning of old tool-result projections gets the
-// first chance; if it cannot advance its boundary, the oldest available
-// conversation prefix is summarized. Only when compaction cannot advance may
-// the latest text results be shortened. The returned request and report use
-// the committed state.
-func (runtime *Runtime) shrinkRunRequestOnce(ctx context.Context, live *stateReducer, spec runRequestSpec, prepared preparedRunRequest, emit EmitFunc) (preparedRunRequest, error) {
+// A large task can survive every summary. If we cannot get back under the
+// threshold, wait until we can release at least half a working context.
+func (report ContextReport) worthSummarizing(tail int) bool {
+	saved := report.HistoryTokens - tail
+	if saved <= 0 {
+		return false
+	}
+	// Usage measures the whole request. For this estimate only, attribute
+	// the same share of its correction to the history being removed.
+	if report.MeasuredAdjustment != 0 {
+		saved += int(float64(report.MeasuredAdjustment) * float64(saved) / float64(report.localInputTokens()))
+	}
+	return report.TotalInputTokens-saved <= report.CompactionThreshold || saved >= report.CompactionThreshold/2
+}
+
+// Prefer pruning old tool results over summarizing the conversation prefix.
+// Only an input limit or provider rejection requires progress and permits
+// shortening the latest results, which the model has yet to see.
+func (runtime *Runtime) shrinkRunRequestOnce(ctx context.Context, live *stateReducer, spec runRequestSpec, prepared preparedRunRequest, required bool, emit EmitFunc) (preparedRunRequest, error) {
 	pruningRecord, err := runtime.pruneOldToolResultsOnce(ctx, live.state, spec, prepared.report)
 	if err != nil {
 		return prepared, fmt.Errorf("prune old tool results: %w", err)
 	}
 	message := "pruned old tool results"
 	if pruningRecord.Sequence == 0 {
-		_, compactErr := runtime.compactLocked(ctx, live, spec, emit)
-		prepared = runtime.projectRunRequest(live.state, spec)
+		plan, compactErr := runtime.planCompactionForModelBoundary(live.state, spec)
 		if compactErr == nil {
+			if !required {
+				tail := runtime.projectedTailTokens(live.state, spec, plan.FirstVerbatimSequence)
+				if !prepared.report.worthSummarizing(tail) {
+					return prepared, nil
+				}
+			}
+			_, err := runtime.compactLocked(ctx, live, spec, plan, emit)
+			prepared = runtime.projectRunRequest(live.state, spec)
+			if err != nil {
+				return prepared, fmt.Errorf("compact context: %w", err)
+			}
 			return prepared, nil
 		}
 		if !errors.Is(compactErr, errNoCompactionBoundary) && !errors.Is(compactErr, errCompactionNotNeeded) && !errors.Is(compactErr, errCompactionInputTooLarge) {
 			return prepared, fmt.Errorf("compact context: %w", compactErr)
+		}
+		if !required {
+			return prepared, nil
 		}
 		pruningRecord, err = runtime.pruneLatestToolResultsOnce(ctx, live.state, spec, prepared.report)
 		if err != nil {
@@ -196,7 +234,6 @@ func (runtime *Runtime) projectRunRequest(state State, spec runRequestSpec) prep
 	projection := runtime.itemProjection()
 	request, pending := state.projectRunRequest(spec, projection)
 	includeTools := !spec.omitTools
-	window := runtime.modelInfo.ContextWindow
 	if state.Configured == nil {
 		request.Instructions = runtime.instructions
 		if includeTools {
@@ -205,7 +242,8 @@ func (runtime *Runtime) projectRunRequest(state State, spec runRequestSpec) prep
 			}
 		}
 	}
-	report := estimateContextReport(state, window, request, pending, projection.OpaqueReasoningBytes)
+	report := estimateContextReport(state, request, pending, projection.OpaqueReasoningBytes)
+	report.setLimits(runtime.modelInfo.ContextWindow, runtime.modelInfo.CompactionThreshold)
 	if includeTools {
 		runtime.applyRequestMeasurement(state, &report)
 	}
@@ -270,7 +308,9 @@ func (state State) ContextReport(projection model.ItemProjection) (ContextReport
 	}
 	state.restoreContextSamples(projection)
 	request := state.contextRequest(state.modelItems(), true, projection)
-	report := estimateContextReport(state, state.Configured.RuntimePolicy.ContextWindow, request, 0, projection.OpaqueReasoningBytes)
+	report := estimateContextReport(state, request, 0, projection.OpaqueReasoningBytes)
+	policy := state.Configured.RuntimePolicy
+	report.setLimits(policy.ContextWindow, policy.CompactionThreshold)
 	report.applyMeasurement(state.contextSamples)
 	return report, true
 }
@@ -309,15 +349,28 @@ func (state State) contextRequest(items []model.Item, includeTools bool, project
 	return request
 }
 
-func estimateContextReport(state State, window int, request model.Request, pending int, opaqueBytes func([]model.Item, []int)) ContextReport {
+func contextInputLimit(window int) int {
+	reserve := min(max(window/5, minContextReserve), maxContextReserve)
+	return max(1, window-reserve)
+}
+
+func (report *ContextReport) setLimits(window, threshold int) {
+	if window <= 0 {
+		return
+	}
+	report.Window = window
+	report.InputLimit = contextInputLimit(window)
+	report.CompactionThreshold = report.InputLimit
+	if threshold > 0 {
+		report.CompactionThreshold = min(threshold, report.InputLimit)
+	}
+	report.updateAvailableInput()
+}
+
+func estimateContextReport(state State, request model.Request, pending int, opaqueBytes func([]model.Item, []int)) ContextReport {
 	report := ContextReport{
-		Window:           window,
 		CompactionCount:  state.CompactionCount,
 		ToolPruningCount: state.ToolPruningCount,
-	}
-	if window > 0 {
-		reserve := min(max(window/5, minContextReserve), maxContextReserve)
-		report.InputLimit = max(1, window-reserve)
 	}
 	report.InstructionTokens = estimateTextTokens(request.Instructions)
 	if request.Instructions != "" {
@@ -334,7 +387,6 @@ func estimateContextReport(state State, window int, request model.Request, pendi
 	report.HistoryTokens = state.estimateProjectedTokens(request.Items[:boundary], opaqueBytes)
 	report.PendingTokens = estimateItemsTokens(request.Items[boundary:])
 	report.TotalInputTokens = report.localInputTokens()
-	report.updateAvailableInput()
 	return report
 }
 

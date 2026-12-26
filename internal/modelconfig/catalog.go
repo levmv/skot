@@ -110,6 +110,7 @@ type Route struct {
 	ImageInputUnsupported  bool
 	ContextWindow          int
 	ContextWindowEstimated bool
+	CompactionThreshold    int
 	MaxOutputTokens        int
 	DropMismatchedThinking bool
 	ReasoningEffort        string
@@ -678,6 +679,10 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 		contextWindow, contextEstimated = FallbackContextWindow, true
 	}
 
+	threshold := defaultCompactionThreshold(model)
+	if configuredModel.CompactionThreshold != nil {
+		threshold = *configuredModel.CompactionThreshold
+	}
 	apiModel := strings.TrimSpace(declaration.APIModel)
 	if apiModel == "" {
 		apiModel = model
@@ -690,6 +695,7 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 		BaseURL: baseURL, Header: header, Credentialless: providerDescription.Credentialless,
 		CustomEndpoint: customEndpoint, ImageInputUnsupported: imageInputUnsupported,
 		ContextWindow: contextWindow, ContextWindowEstimated: contextEstimated,
+		CompactionThreshold:    threshold,
 		MaxOutputTokens:        maxOutputTokens,
 		DropMismatchedThinking: dropMismatchedThinking,
 		ReasoningEffort:        reasoningEffort, ReasoningEfforts: reasoningEfforts,
@@ -706,6 +712,21 @@ func Resolve(uri, reasoningEffort string, overrides Overrides, enrichment Enrich
 	}
 	route.ProviderStateContract = route.StateContract()
 	return route, nil
+}
+
+// Gateways may add a namespace and a :variant. Match the base ID only
+// for the working budget, keeping route settings and overrides exact.
+func defaultCompactionThreshold(modelID string) int {
+	id, _, _ := strings.Cut(modelID[strings.LastIndexByte(modelID, '/')+1:], ":")
+	switch strings.ToLower(id) {
+	case "gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra":
+		return 245_000
+	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp",
+		"deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "deepseek-v4-pro":
+		return 750_000
+	default:
+		return 400_000
+	}
 }
 
 // StateContract returns the adapter's replay contract for the selected

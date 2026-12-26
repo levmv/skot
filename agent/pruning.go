@@ -95,8 +95,7 @@ func (state State) latestTextToolPruningSequence() uint64 {
 
 // Pruning changes the cached prefix just like compaction. Select it only when
 // tool output dominates enough to leave a compact-sized projection. Under
-// known token pressure it must also make the next request fit; a provider byte
-// rejection can only be confirmed by retrying the reduced request.
+// token pressure, avoid a second cache miss for an immediate summary.
 func toolResultPruningIsDecisive(before, after ContextReport) bool {
 	savedHistory := before.HistoryTokens - after.HistoryTokens
 	if savedHistory <= 0 || savedHistory < after.HistoryTokens {
@@ -106,7 +105,11 @@ func toolResultPruningIsDecisive(before, after ContextReport) bool {
 	if after.HistoryTokens > compactHistory {
 		return false
 	}
-	return before.Window == 0 || before.TotalInputTokens <= before.InputLimit || after.TotalInputTokens <= after.InputLimit
+	threshold := before.CompactionThreshold
+	if threshold == 0 {
+		threshold = before.InputLimit
+	}
+	return threshold == 0 || before.TotalInputTokens <= threshold || after.TotalInputTokens <= threshold
 }
 
 func validateToolPruningBoundary(state State, payload ToolResultsPrunedRecord, recordSequence uint64) error {

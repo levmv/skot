@@ -36,6 +36,9 @@ type ExplicitConfig struct {
 	// User information, query parameters, and fragments are not supported.
 	BaseURL       string
 	ContextWindow int
+	// CompactionThreshold sets the agent's preferred input budget in tokens.
+	// Zero uses the full usable input budget without consulting the catalog.
+	CompactionThreshold int
 	// ReasoningEffort is sent using the selected protocol's effort field.
 	// Empty (or "default") leaves the effort unspecified.
 	ReasoningEffort string
@@ -89,6 +92,9 @@ func New(config ExplicitConfig) (*Model, error) {
 	if config.ContextWindow <= 0 {
 		return nil, model.MarkInvalidRequest(errors.New("model context window must be positive"))
 	}
+	if config.CompactionThreshold < 0 {
+		return nil, model.MarkInvalidRequest(errors.New("model compaction threshold cannot be negative"))
+	}
 	baseURL := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
 	endpoint, err := url.Parse(baseURL)
 	if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") ||
@@ -107,7 +113,8 @@ func New(config ExplicitConfig) (*Model, error) {
 	route := modelconfig.Route{
 		Provider: strings.TrimSpace(config.Provider), Model: strings.TrimSpace(config.Model),
 		API: api, BaseURL: baseURL, Header: config.Header,
-		ContextWindow: config.ContextWindow, ReasoningEffort: effort,
+		ContextWindow: config.ContextWindow, CompactionThreshold: config.CompactionThreshold,
+		ReasoningEffort: effort,
 		ResponseProfile: config.ResponseProfile, ImageInputUnsupported: config.ImageInputUnsupported,
 		RequestEncoding: config.RequestEncoding,
 	}

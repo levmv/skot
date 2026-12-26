@@ -47,6 +47,33 @@ func TestRegistryOverlaysOnlySpecifiedFields(t *testing.T) {
 	}
 }
 
+func TestCompactionThresholdFollowsModelIDAcrossProviders(t *testing.T) {
+	registry, err := NewRegistry(map[string]state.ProviderConfig{
+		"router": {
+			BaseURL: new("https://router.example/v1"), API: new("chat_completions"),
+			Models: map[string]state.ModelConfig{
+				"gpt-6.3-astra": {CompactionThreshold: new(320_000)},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uri, want := range map[string]int{
+		"openai-codex/gpt-6.3-astra":  245_000,
+		"router/openai/gpt-6.3-astra": 245_000,
+		"router/gpt-6.3-astra:nitro":  245_000,
+		"router/gpt-6.3-astra":        320_000,
+		"router/deepseek-v4-pro":      750_000,
+		"router/other":                400_000,
+	} {
+		route, err := Resolve(uri, "", Overrides{Registry: registry}, Enrichment{})
+		if err != nil || route.CompactionThreshold != want {
+			t.Errorf("%s threshold = %d, %v, want %d", uri, route.CompactionThreshold, err, want)
+		}
+	}
+}
+
 func TestRegistryRequiresUsableProviderDefinitions(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -55,6 +82,7 @@ func TestRegistryRequiresUsableProviderDefinitions(t *testing.T) {
 		{"missing endpoint", map[string]state.ProviderConfig{"router": {API: new("chat_completions")}}},
 		{"missing protocol", map[string]state.ProviderConfig{"router": {BaseURL: new("https://router.example/v1")}}},
 		{"invalid context", map[string]state.ProviderConfig{"openai": {Models: map[string]state.ModelConfig{"test": {ContextWindow: new(0)}}}}},
+		{"invalid compaction threshold", map[string]state.ProviderConfig{"openai": {Models: map[string]state.ModelConfig{"test": {CompactionThreshold: new(0)}}}}},
 		{"unknown request encoding", map[string]state.ProviderConfig{"openai": {RequestEncoding: new("br")}}},
 		{"tool service name", map[string]state.ProviderConfig{"keenable": {BaseURL: new("https://router.example/v1"), API: new("responses")}}},
 		{"OAuth endpoint", map[string]state.ProviderConfig{"openai-codex": {BaseURL: new("https://router.example/v1")}}},

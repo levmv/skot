@@ -63,19 +63,16 @@ func (runtime *Runtime) Compact(ctx context.Context) (ContextCompactedRecord, er
 	if err := runtime.prepareSession(ctx, live); err != nil {
 		return ContextCompactedRecord{}, err
 	}
-	return runtime.compactLocked(ctx, live, runRequestSpec{}, nil)
-}
-
-func (runtime *Runtime) compactLocked(ctx context.Context, live *stateReducer, spec runRequestSpec, emit EmitFunc) (ContextCompactedRecord, error) {
-	state := live.state
-	if state.Configured == nil {
-		return ContextCompactedRecord{}, errors.New("session has no effective configuration")
-	}
-	plan, err := runtime.planCompactionForModelBoundary(state, spec)
+	spec := runRequestSpec{}
+	plan, err := runtime.planCompactionForModelBoundary(live.state, spec)
 	if err != nil {
 		return ContextCompactedRecord{}, err
 	}
-	request, err := runtime.compactionRequest(state, spec, plan)
+	return runtime.compactLocked(ctx, live, spec, plan, nil)
+}
+
+func (runtime *Runtime) compactLocked(ctx context.Context, live *stateReducer, spec runRequestSpec, plan compactionPlan, emit EmitFunc) (ContextCompactedRecord, error) {
+	request, err := runtime.compactionRequest(live.state, spec, plan)
 	if err != nil {
 		return ContextCompactedRecord{}, err
 	}
@@ -165,6 +162,9 @@ func (runtime *Runtime) planCompactionForModelBoundary(state State, spec runRequ
 	if state.SessionID == "" {
 		return compactionPlan{}, errors.New("session is not initialized")
 	}
+	if state.Configured == nil {
+		return compactionPlan{}, errors.New("session has no effective configuration")
+	}
 	boundaries := state.contextBoundaries()
 	if state.Compaction != nil {
 		first := 0
@@ -197,7 +197,7 @@ func (runtime *Runtime) planCompactionForModelBoundary(state State, spec runRequ
 func (runtime *Runtime) compactionTargetEnd(state State, spec runRequestSpec, boundaries []contextBoundary) int {
 	report := runtime.requestReport(state, spec)
 	budget := compactionVerbatimTokenBudget(report)
-	if report.HistoryTokens <= budget && (report.Window == 0 || report.TotalInputTokens <= report.InputLimit) {
+	if report.HistoryTokens <= budget && (report.Window == 0 || report.TotalInputTokens <= report.CompactionThreshold) {
 		return -1
 	}
 	// Find the earliest boundary whose provider-projected tail fits. The lower
@@ -224,6 +224,7 @@ func (runtime *Runtime) compactionInputTargetEnd(state State, spec runRequestSpe
 	if runtime.modelInfo.ContextWindow == 0 {
 		return desiredTargetEnd
 	}
+	limit := contextInputLimit(runtime.modelInfo.ContextWindow)
 	// Including a newer instruction can replace a larger retained version, so
 	// input size is not monotonic in the prefix length.
 	for candidateEnd := desiredTargetEnd; candidateEnd >= 0; candidateEnd-- {
@@ -233,27 +234,30 @@ func (runtime *Runtime) compactionInputTargetEnd(state State, spec runRequestSpe
 		if err != nil {
 			return -1
 		}
-		report := estimateContextReport(state, runtime.modelInfo.ContextWindow, request, 0, runtime.itemProjection().OpaqueReasoningBytes)
-		if report.TotalInputTokens <= report.InputLimit {
+		report := estimateContextReport(state, request, 0, runtime.itemProjection().OpaqueReasoningBytes)
+		if report.TotalInputTokens <= limit {
 			return candidateEnd
 		}
 	}
 	return -1
 }
 
-// The proportional target adapts to ordinary model sizes. Absolute bounds keep
-// small windows useful without making the first cold request after a large
-// rollover carry hundreds of thousands of verbatim tokens.
+// Scale the tail to the working context. Keep the original window-based
+// target when the model's input limit already triggers compaction first.
 func compactionVerbatimTokenBudget(report ContextReport) int {
+	window, limit := report.Window, report.InputLimit
+	if report.CompactionThreshold > 0 && report.CompactionThreshold < limit {
+		window, limit = report.CompactionThreshold, report.CompactionThreshold
+	}
 	budget := maxCompactionVerbatimTokens
-	if report.Window > 0 {
+	if window > 0 {
 		budget = min(
-			max(report.Window*compactionVerbatimPercentage/100, minCompactionVerbatimTokens),
+			max(window*compactionVerbatimPercentage/100, minCompactionVerbatimTokens),
 			maxCompactionVerbatimTokens,
 		)
 	}
-	if report.InputLimit > 0 {
-		budget = min(budget, max(1, report.InputLimit/2))
+	if limit > 0 {
+		budget = min(budget, max(1, limit/2))
 	}
 	return budget
 }

@@ -24,12 +24,13 @@ type ProviderConfig struct {
 
 // ModelConfig contains only explicitly configured model metadata.
 type ModelConfig struct {
-	Name             *string  `json:"name,omitzero"`
-	API              *string  `json:"api,omitzero"`
-	ContextWindow    *int     `json:"context_window,omitzero"`
-	MaxOutputTokens  *int     `json:"max_output_tokens,omitzero"`
-	ImageInput       *bool    `json:"image_input,omitzero"`
-	ReasoningEfforts []string `json:"reasoning_efforts,omitzero"`
+	Name                *string  `json:"name,omitzero"`
+	API                 *string  `json:"api,omitzero"`
+	ContextWindow       *int     `json:"context_window,omitzero"`
+	CompactionThreshold *int     `json:"compact_at,omitzero"`
+	MaxOutputTokens     *int     `json:"max_output_tokens,omitzero"`
+	ImageInput          *bool    `json:"image_input,omitzero"`
+	ReasoningEfforts    []string `json:"reasoning_efforts,omitzero"`
 }
 
 // ReadModelProviders reads user definitions from models.json. A missing file

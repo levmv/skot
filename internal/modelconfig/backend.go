@@ -47,7 +47,8 @@ func Info(route Route) (model.Info, error) {
 		ReasoningEffort: route.ReasoningEffort, ProviderStateContract: route.ProviderStateContract,
 		ImageInputUnsupported: route.ImageInputUnsupported,
 		ContextWindow:         route.ContextWindow, ContextWindowEstimated: route.ContextWindowEstimated,
-		MaxRequestBytes: productlimits.MaxModelRequestBytes, MaxCompletionBytes: productlimits.MaxModelCompletionBytes,
+		CompactionThreshold: route.CompactionThreshold,
+		MaxRequestBytes:     productlimits.MaxModelRequestBytes, MaxCompletionBytes: productlimits.MaxModelCompletionBytes,
 		Endpoint: modelhttp.PublicEndpoint(route.BaseURL),
 	}, nil
 }

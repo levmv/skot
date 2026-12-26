@@ -795,7 +795,7 @@ func (runtime *Runtime) completeRunRequest(
 		}
 		if ctx.Err() == nil && errors.Is(err, modelapi.ErrModelRequestTooLarge) {
 			var shrinkErr error
-			prepared, shrinkErr = runtime.shrinkRunRequestOnce(ctx, live, spec, prepared, emit)
+			prepared, shrinkErr = runtime.shrinkRunRequestOnce(ctx, live, spec, prepared, true, emit)
 			if shrinkErr != nil {
 				return attemptResponse{}, errors.Join(
 					err,
@@ -807,7 +807,7 @@ func (runtime *Runtime) completeRunRequest(
 		if probeImages && runtime.imageFreeControlAllowed(err, prepared.report) && ctx.Err() == nil {
 			emitEvent(emit, Event{Kind: EventStatus, RunID: runID, Text: "retrying without image content"})
 			fallback := requestWithoutImages(request)
-			localInput := estimateContextReport(live.state, 0, fallback, 0, runtime.itemProjection().OpaqueReasoningBytes).TotalInputTokens
+			localInput := estimateContextReport(live.state, fallback, 0, runtime.itemProjection().OpaqueReasoningBytes).TotalInputTokens
 			fallbackResponse, fallbackErr := runtime.completeRequest(ctx, live, runID, fallback, localInput, emit)
 			if fallbackErr == nil {
 				if observeErr := runtime.observeImageDelivery(ctx, live, ImageDeliveryRejected); observeErr != nil {

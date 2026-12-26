@@ -181,6 +181,9 @@ func NormalizeInfo(modelInfo Info) (Info, error) {
 	if modelInfo.ContextWindow < 0 {
 		return Info{}, errors.New("model context window cannot be negative")
 	}
+	if modelInfo.CompactionThreshold < 0 {
+		return Info{}, errors.New("model compaction threshold cannot be negative")
+	}
 	if modelInfo.MaxRequestBytes < 0 || modelInfo.MaxCompletionBytes < 0 {
 		return Info{}, errors.New("model byte limits cannot be negative")
 	}

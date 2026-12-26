@@ -266,6 +266,7 @@ type ModelContextSnapshot struct {
 type RuntimePolicySnapshot struct {
 	ContextWindow          int  `json:"context_window,omitzero"`
 	ContextWindowEstimated bool `json:"context_window_estimated,omitzero"`
+	CompactionThreshold    int  `json:"compaction_threshold,omitzero"`
 	ImageInputUnsupported  bool `json:"image_input_unsupported,omitzero"`
 	// MaxModelAttempts is -1 when attempts are bounded only by RetryBudget.
 	MaxModelAttempts  int    `json:"max_model_attempts"`

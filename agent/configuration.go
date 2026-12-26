@@ -32,6 +32,7 @@ func (runtime *Runtime) effectiveConfigSnapshotWithProgramToolsLocked(modelInfo 
 		RuntimePolicy: RuntimePolicySnapshot{
 			ContextWindow:          modelInfo.ContextWindow,
 			ContextWindowEstimated: modelInfo.ContextWindowEstimated,
+			CompactionThreshold:    modelInfo.CompactionThreshold,
 			ImageInputUnsupported:  modelInfo.ImageInputUnsupported,
 			MaxModelAttempts:       runtime.requestPolicy.MaxAttempts,
 			RetryBudget:            durationSnapshot(runtime.requestPolicy.RetryBudget),
@@ -141,6 +142,9 @@ func validateEffectiveConfigSnapshot(snapshot EffectiveConfigSnapshot) error {
 	}
 	if snapshot.RuntimePolicy.ContextWindow < 0 {
 		return errors.New("configured context window cannot be negative")
+	}
+	if snapshot.RuntimePolicy.CompactionThreshold < 0 {
+		return errors.New("configured compaction threshold cannot be negative")
 	}
 	if snapshot.RuntimePolicy.ContextWindowEstimated && snapshot.RuntimePolicy.ContextWindow == 0 {
 		return errors.New("configured estimated context window must be positive")

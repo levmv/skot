@@ -163,6 +163,7 @@ func TestCompactionVerbatimTokenBudgetHasAbsoluteBounds(t *testing.T) {
 		{name: "floor", report: ContextReport{Window: 32 * 1024, InputLimit: 24 * 1024}, want: 8 * 1024},
 		{name: "proportional", report: ContextReport{Window: 128 * 1024, InputLimit: 102 * 1024}, want: 128 * 1024 * 15 / 100},
 		{name: "ceiling", report: ContextReport{Window: 1_000_000, InputLimit: 968_000}, want: 32 * 1024},
+		{name: "early compaction", report: ContextReport{Window: 1_000_000, InputLimit: 967_232, CompactionThreshold: 60_000}, want: 9_000},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -341,6 +342,83 @@ func TestRuntimeCompactRejectsIncompleteSummary(t *testing.T) {
 	}
 }
 
+func TestCompactionThresholdAllowsLargeInputUntilItBecomesHistory(t *testing.T) {
+	large := compactionTestText("document", 96_000)
+	backend := &scriptedModel{steps: []modelStep{
+		directModelResponse("ready"),
+		func(_ context.Context, request modelapi.Request, _ func(modelapi.StreamEvent)) (modelapi.Response, error) {
+			if isCompactionRequest(request) || !itemsContainText(request.Items, large) {
+				t.Fatal("the current document must reach the model in full")
+			}
+			return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "reviewed"}}}, nil
+		},
+		func(_ context.Context, request modelapi.Request, _ func(modelapi.StreamEvent)) (modelapi.Response, error) {
+			if !isCompactionRequest(request) || !itemsContainText(request.Items, large) || itemsContainText(request.Items, "follow up") {
+				t.Fatal("expected a summary of the completed review")
+			}
+			return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "review summary"}}}, nil
+		},
+		func(_ context.Context, request modelapi.Request, _ func(modelapi.StreamEvent)) (modelapi.Response, error) {
+			if request.Summary != "review summary" || !itemsContainText(request.Items, "follow up") || itemsContainText(request.Items, large) {
+				t.Fatal("the follow-up should use the summary and retain the new input")
+			}
+			return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "done"}}}, nil
+		},
+	}}
+	runtime := newTestRuntime(t, Config{
+		Model:   modelapi.Info{BackendID: "test", Provider: "test", Model: "test", ContextWindow: 128_000, CompactionThreshold: 20_000},
+		Backend: backend, Journal: &memoryJournal{},
+	})
+	for _, input := range []string{"prepare", large, "follow up"} {
+		if _, err := runtime.Run(t.Context(), input, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if report := runtime.SessionStatus().ContextReport; report.CompactionCount != 1 || report.InputLimit != 102_400 {
+		t.Fatalf("context after the review = %+v", report)
+	}
+}
+
+func TestLargeTaskKeepsItsInputAndStillCompactsOlderWork(t *testing.T) {
+	old := compactionTestText("prior task", 72_000)
+	task := compactionTestText("review this document", 96_000)
+	calls, summaries := 0, 0
+	backend := modelFunc(func(_ context.Context, request modelapi.Request, _ func(modelapi.StreamEvent)) (modelapi.Response, error) {
+		if isCompactionRequest(request) {
+			summaries++
+			return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "progress"}}}, nil
+		}
+		if calls == 0 {
+			calls++
+			return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "done"}}}, nil
+		}
+		if request.Summary == "" || itemsContainText(request.Items, old) || !itemsContainText(request.Items, task) {
+			t.Fatal("expected prior work to be summarized and the current task to stay intact")
+		}
+		calls++
+		if calls <= 5 {
+			return modelapi.Response{Items: []modelapi.Item{
+				{Kind: modelapi.ItemAssistantText, Text: strings.Repeat("review notes ", 1_500)},
+				{Kind: modelapi.ItemToolCall, ToolCall: &modelapi.ToolCall{Name: "inspect", RawArguments: `{}`}},
+			}}, nil
+		}
+		return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "finished"}}}, nil
+	})
+	runtime := newTestRuntime(t, Config{
+		Model:   modelapi.Info{BackendID: "test", Provider: "test", Model: "test", ContextWindow: 128_000, CompactionThreshold: 20_000},
+		Backend: backend, Journal: &memoryJournal{},
+		Tools: []Tool{testRuntimeTool("inspect")},
+	})
+	for _, input := range []string{old, task} {
+		if _, err := runtime.Run(t.Context(), input, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if summaries != 2 {
+		t.Fatalf("got %d summaries, want one for the prior task and one for accumulated review notes", summaries)
+	}
+}
+
 func TestRuntimeAutomaticallyCompactsBeforeOversizedRequest(t *testing.T) {
 	journal := &memoryJournal{}
 	instructions, loads := "initial instructions", 0
@@ -451,7 +529,7 @@ func TestRuntimeAutomaticallyCompactsBeforeOversizedRequest(t *testing.T) {
 
 func TestRuntimePreflightUsesBoundedCacheAlignedCompactionRequests(t *testing.T) {
 	journal := &memoryJournal{}
-	seedRuntime := newTestRuntime(t, Config{
+	runtime := newTestRuntime(t, Config{
 		Backend: modelFunc(func(context.Context, modelapi.Request, func(modelapi.StreamEvent)) (modelapi.Response, error) {
 			return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "old answer"}}, StopReason: "stop"}, nil
 		}),
@@ -459,7 +537,7 @@ func TestRuntimePreflightUsesBoundedCacheAlignedCompactionRequests(t *testing.T)
 	})
 	oldInput := strings.Repeat("old context ", 3_000)
 	for range 18 {
-		if _, err := seedRuntime.Run(context.Background(), oldInput, nil); err != nil {
+		if _, err := runtime.Run(context.Background(), oldInput, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -477,14 +555,19 @@ func TestRuntimePreflightUsesBoundedCacheAlignedCompactionRequests(t *testing.T)
 		mainRequests++
 		return modelapi.Response{Items: []modelapi.Item{{Kind: modelapi.ItemAssistantText, Text: "fits"}}, StopReason: "stop"}, nil
 	})
-	runtime := newTestRuntime(t, Config{
-		Model: modelapi.Info{
-			BackendID: "test", Provider: "test", Model: "test", ContextWindow: 96 * 1024,
-		},
-		Backend: model,
-		Journal: journal,
+	// Switch after accepting the input so the new model only gets one
+	// preflight. The last part of the history fits its window but exceeds
+	// the preferred threshold.
+	smaller := modelapi.Info{
+		BackendID: "test", Provider: "test", Model: "smaller", ContextWindow: 96 * 1024, CompactionThreshold: 15_000,
+	}
+	result, err := runtime.Run(t.Context(), "new question", func(event Event) {
+		if event.Kind == EventRunStarted {
+			if err := runtime.SwitchModel(t.Context(), smaller, model); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
-	result, err := runtime.Run(context.Background(), "new question", nil)
 	if err != nil || result.Answer != "fits" {
 		t.Fatalf("result/error = %#v / %v", result, err)
 	}
@@ -495,8 +578,8 @@ func TestRuntimePreflightUsesBoundedCacheAlignedCompactionRequests(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.CompactionCount != compactions || runtime.SessionStatus().ContextReport.TotalInputTokens > runtime.SessionStatus().ContextReport.InputLimit {
-		t.Fatalf("state/status = compactions %d, report %#v", state.CompactionCount, runtime.SessionStatus().ContextReport)
+	if report := runtime.SessionStatus().ContextReport; state.CompactionCount != compactions || report.TotalInputTokens > smaller.CompactionThreshold {
+		t.Fatalf("state/status = compactions %d, report %#v", state.CompactionCount, report)
 	}
 }
 

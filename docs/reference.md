@@ -195,7 +195,7 @@ model IDs.
       "api": "chat_completions",
       "api_key_env": "MY_ROUTER_API_KEY",
       "models": {
-        "vendor/model-a": {"context_window": 262144}
+        "vendor/model-a": {"context_window": 1000000, "compact_at": 600000}
       }
     }
   }
@@ -218,9 +218,10 @@ If a gateway or service uses a separate key, set `api_key_env` to the name of
 its environment variable. You can also save a key with `/login my-router` or
 use `"auth": "none"` for a service without authentication.
 
-Optional model overrides are `name`, `api`, `context_window`, `max_output_tokens`
-(requested output limit), `image_input`, and `reasoning_efforts` (menu choices).
-Command-line overrides take precedence.
+Optional model overrides are `name`, `api`, `context_window`,
+[`compact_at`](#context-management), `max_output_tokens` (requested output
+limit), `image_input`, and `reasoning_efforts` (menu choices). Command-line
+overrides take precedence.
 
 ## Sessions and interactive use
 
@@ -410,14 +411,18 @@ an outer container when whole-process-tree containment matters.
 
 ## Context management
 
-`/status` estimates the input budget for the next model request, including
-instructions, tool definitions, rolling summary, history, and queued input.
-Reasoning data that will not be sent again is excluded.
+As a conversation grows, Skot shortens older tool results or summarizes
+earlier work. It keeps your messages and selected instructions for the
+current task. Use `/compact` between runs to request a summary.
 
-When a conversation gets too large for the model, Skot shortens tool results or
-summarizes older work as needed. This can happen during a long task; the task's
-user messages and selected instructions remain available.
-Use `/compact` between runs to request a summary yourself.
+The default threshold for automatic compaction is 400,000 input tokens
+(245,000 for GPT Astra and 750,000 for DeepSeek). To change it for a model,
+set `compact_at` in [`models.json`](#custom-providers-and-models). Skot
+may compact sooner on models with smaller context windows.
+
+`/status` shows the estimated input size of the next request. At 100%,
+you've reached the compaction threshold. The model may still have room
+for a larger request.
 
 `-context-window` overrides missing or incorrect route metadata.
 `-max-tool-iterations` limits repeated rounds of tool calls. Interactive

@@ -254,6 +254,11 @@ func TestToolResultPruningRequiresACompactionSizedResult(t *testing.T) {
 	if !toolResultPruningIsDecisive(before, compactSized) {
 		t.Fatal("tool-dominated projection did not qualify for pruning")
 	}
+	before.CompactionThreshold, before.HistoryTokens, before.TotalInputTokens = 230_000, 90_000, 300_000
+	compactSized.CompactionThreshold, compactSized.TotalInputTokens = 230_000, 240_000
+	if toolResultPruningIsDecisive(before, compactSized) {
+		t.Fatal("pruning would leave the next request above the compaction threshold")
+	}
 }
 
 func TestActiveRunToolPruningPreservesRecentExchanges(t *testing.T) {

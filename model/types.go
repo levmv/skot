@@ -153,8 +153,11 @@ type Info struct {
 	ImageInputUnsupported  bool `json:"image_input_unsupported,omitzero"`
 	ContextWindow          int  `json:"context_window,omitzero"`
 	ContextWindowEstimated bool `json:"context_window_estimated,omitzero"`
-	MaxRequestBytes        int  `json:"max_request_bytes,omitzero"`
-	MaxCompletionBytes     int  `json:"max_completion_bytes,omitzero"`
+	// CompactionThreshold is the preferred input size in tokens before
+	// automatic history reduction. Zero uses the agent's full input budget.
+	CompactionThreshold int `json:"compaction_threshold,omitzero"`
+	MaxRequestBytes     int `json:"max_request_bytes,omitzero"`
+	MaxCompletionBytes  int `json:"max_completion_bytes,omitzero"`
 	// Endpoint reports the provider base URL without credentials, query, or
 	// fragment. Connection.Endpoint includes the generation API path as well.
 	// This field does not configure requests or authorization.

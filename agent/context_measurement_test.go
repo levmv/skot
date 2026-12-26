@@ -145,6 +145,16 @@ func TestContextMeasurementRecoversAfterUnstableInput(t *testing.T) {
 }
 
 func TestMeasuredInputTriggersCompactionWithSmallLocalHistory(t *testing.T) {
+	t.Run("input limit", func(t *testing.T) {
+		checkMeasuredCompaction(t, model.Info{ContextWindow: 65_536})
+	})
+	t.Run("earlier threshold", func(t *testing.T) {
+		checkMeasuredCompaction(t, model.Info{ContextWindow: 128_000, CompactionThreshold: 52_429})
+	})
+}
+
+func checkMeasuredCompaction(t *testing.T, info model.Info) {
+	info.BackendID, info.Provider, info.Model = "test", "test", "test"
 	journal := &memoryJournal{}
 	calls := 0
 	backend := modelFunc(func(_ context.Context, request model.Request, _ func(model.StreamEvent)) (model.Response, error) {
@@ -168,9 +178,7 @@ func TestMeasuredInputTriggersCompactionWithSmallLocalHistory(t *testing.T) {
 		}
 		return response, nil
 	})
-	runtime := newTestRuntime(t, Config{
-		Model: model.Info{BackendID: "test", Provider: "test", Model: "test", ContextWindow: 65536}, Backend: backend, Journal: journal,
-	})
+	runtime := newTestRuntime(t, Config{Model: info, Backend: backend, Journal: journal})
 	for _, input := range []string{"old", "recent", strings.Repeat("a", 2400)} {
 		if _, err := runtime.Run(context.Background(), input, nil); err != nil {
 			t.Fatal(err)

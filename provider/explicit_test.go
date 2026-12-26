@@ -38,6 +38,7 @@ func TestExplicitModelUsesOnlyCallerConfiguration(t *testing.T) {
 			// The name deliberately disagrees with some protocols. It must not
 			// select OpenAI credentials or OpenAI's Chat Completions dialect.
 			config.Provider, config.Model = "openai", "Unlisted/Exact-ID"
+			config.CompactionThreshold = 64_000
 			config.Header = http.Header{"X-Route": {"original"}}
 			config.ReasoningEffort = "medium"
 			switch auth {
@@ -132,7 +133,8 @@ func TestExplicitModelUsesOnlyCallerConfiguration(t *testing.T) {
 				t.Fatalf("construction: model=%v, calls=%d, authorizations=%d, error=%v", selected, calls, authorized, err)
 			}
 			if selected.Info.Model != config.Model || selected.Info.Provider != config.Provider || selected.Info.ContextWindow != config.ContextWindow ||
-				selected.Info.ContextWindowEstimated || selected.Info.Endpoint != config.BaseURL || selected.Info.ReasoningEffort != config.ReasoningEffort ||
+				selected.Info.ContextWindowEstimated || selected.Info.CompactionThreshold != config.CompactionThreshold ||
+				selected.Info.Endpoint != config.BaseURL || selected.Info.ReasoningEffort != config.ReasoningEffort ||
 				selected.Connection.APIModel() != config.Model || selected.Connection.API() != string(api) {
 				t.Fatalf("prepared route = %+v, %s/%s", selected.Info, selected.Connection.API(), selected.Connection.APIModel())
 			}
@@ -164,6 +166,7 @@ func TestExplicitModelRejectsUnusableConfigurationLocally(t *testing.T) {
 		{"missing API", func(c *provider.ExplicitConfig) { c.API = "" }},
 		{"unknown API", func(c *provider.ExplicitConfig) { c.API = "unknown" }},
 		{"missing context", func(c *provider.ExplicitConfig) { c.ContextWindow = 0 }},
+		{"negative compaction threshold", func(c *provider.ExplicitConfig) { c.CompactionThreshold = -1 }},
 		{"relative URL", func(c *provider.ExplicitConfig) { c.BaseURL = "/v1" }},
 		{"URL credentials", func(c *provider.ExplicitConfig) { c.BaseURL = "https://key@example.test/v1" }},
 		{"URL routing query", func(c *provider.ExplicitConfig) { c.BaseURL += "?route=other" }},

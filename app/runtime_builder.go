@@ -166,6 +166,7 @@ func restoredModelInfo(state agent.State, modelURI string) (model.Info, bool) {
 		info.ImageInputUnsupported = state.Configured.RuntimePolicy.ImageInputUnsupported
 		info.ContextWindow = state.Configured.RuntimePolicy.ContextWindow
 		info.ContextWindowEstimated = state.Configured.RuntimePolicy.ContextWindowEstimated
+		info.CompactionThreshold = state.Configured.RuntimePolicy.CompactionThreshold
 		info.MaxRequestBytes = state.Configured.RuntimePolicy.MaxRequestBytes
 		info.MaxCompletionBytes = state.Configured.RuntimePolicy.MaxCompletionBytes
 		info.Endpoint = state.Configured.Environment.Endpoint

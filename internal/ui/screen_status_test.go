@@ -25,7 +25,7 @@ func TestStatusCommandAndHiddenContextAlias(t *testing.T) {
 			sessionID: "session_0f3a824b1c92abcd", model: "openai-codex/gpt-6-astra", reasoningEffort: "high",
 			toolSet: "default", scope: "workspace", theme: ThemeDark,
 			contextReport: agent.ContextReport{
-				Window: 100_000, InputLimit: 80_000, TotalInputTokens: 12_500, AvailableInputTokens: 67_500,
+				Window: 100_000, InputLimit: 80_000, CompactionThreshold: 50_000, TotalInputTokens: 12_500, AvailableInputTokens: 67_500,
 				InstructionTokens: 100, ToolTokens: 400, HistoryTokens: 12_000,
 			},
 			usage: agent.UsageReport{Complete: true, Usage: tokens.Known(), Attempts: []agent.ModelAttempt{{
@@ -58,7 +58,7 @@ func TestStatusCommandAndHiddenContextAlias(t *testing.T) {
 			got := strings.Join(strings.Fields(text), " ")
 			for _, want := range []string{
 				"Session 0f3a824b1c92", "openai-codex/gpt-6-astra · high", "Workspace /work", "default · workspace",
-				"~16% used", "12.5k / 80k", "history 12k", "Input 500 · 400 cached (80%)", "Output 20 · 0 reasoning",
+				"~25% of 50k auto-compaction threshold", "12.5k / 80k", "history 12k", "Input 500 · 400 cached (80%)", "Output 20 · 0 reasoning",
 				"5 hours 73% left · resets in 2h 14m", "Weekly 41% left · resets in 3d 6h",
 			} {
 				if !strings.Contains(got, want) {
@@ -153,14 +153,16 @@ func TestFooterShowsModelToolsRootAndContext(t *testing.T) {
 	}
 }
 
-func TestFooterHighlightsContextFromFortyPercent(t *testing.T) {
+func TestFooterHighlightsContextAtDisplayed75Percent(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("SK_COLOR", "always")
 	footer := func(t *testing.T, total int) (string, screenModel) {
 		t.Helper()
 		fake := &fakeAgent{
 			model: "openai/gpt", theme: ThemeDark,
-			contextReport: agent.ContextReport{Window: 100_000, InputLimit: 100_000, TotalInputTokens: total},
+			contextReport: agent.ContextReport{
+				Window: 1_000_000, InputLimit: 967_232, CompactionThreshold: 100_000, TotalInputTokens: total,
+			},
 		}
 		model, err := newScreenModel(context.Background(), fake, Config{}, &bytes.Buffer{})
 		if err != nil {
@@ -170,12 +172,12 @@ func TestFooterHighlightsContextFromFortyPercent(t *testing.T) {
 		return model.footerLine(), model
 	}
 
-	below, belowModel := footer(t, 39_000)
-	if !strings.Contains(below, belowModel.mutedStyle.Render("ctx ~39%")) || strings.Contains(below, belowModel.warningStyle.Render("ctx ~39%")) {
+	below, belowModel := footer(t, 74_499)
+	if !strings.Contains(below, belowModel.mutedStyle.Render("ctx ~74%")) || strings.Contains(below, belowModel.warningStyle.Render("ctx ~74%")) {
 		t.Fatalf("context below threshold = %q", below)
 	}
-	atThreshold, thresholdModel := footer(t, 40_000)
-	if !strings.Contains(atThreshold, thresholdModel.warningStyle.Render("ctx ~40%")) ||
+	atThreshold, thresholdModel := footer(t, 74_500)
+	if !strings.Contains(atThreshold, thresholdModel.warningStyle.Render("ctx ~75%")) ||
 		!strings.Contains(atThreshold, thresholdModel.mutedStyle.Render("openai/gpt")) {
 		t.Fatalf("context at threshold = %q", atThreshold)
 	}

@@ -114,6 +114,9 @@ func NewRegistry(layers ...map[string]state.ProviderConfig) (*Registry, error) {
 			if model.ContextWindow != nil && *model.ContextWindow <= 0 {
 				return nil, fmt.Errorf("model %q context_window must be positive", name+"/"+id)
 			}
+			if model.CompactionThreshold != nil && *model.CompactionThreshold <= 0 {
+				return nil, fmt.Errorf("model %q compact_at must be positive", name+"/"+id)
+			}
 			if model.MaxOutputTokens != nil && *model.MaxOutputTokens <= 0 {
 				return nil, fmt.Errorf("model %q max_output_tokens must be positive", name+"/"+id)
 			}
@@ -139,6 +142,9 @@ func mergeModelConfig(base, patch state.ModelConfig) state.ModelConfig {
 	}
 	if patch.ContextWindow != nil {
 		base.ContextWindow = copyConfigValue(patch.ContextWindow)
+	}
+	if patch.CompactionThreshold != nil {
+		base.CompactionThreshold = copyConfigValue(patch.CompactionThreshold)
 	}
 	if patch.MaxOutputTokens != nil {
 		base.MaxOutputTokens = copyConfigValue(patch.MaxOutputTokens)

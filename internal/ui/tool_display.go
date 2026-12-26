@@ -51,7 +51,7 @@ func describeToolCall(name, rawArguments, root string) compactToolCall {
 		}
 		cleaned := displayToolPath(root, args.Path)
 		dir, item := path.Dir(cleaned), path.Base(cleaned)
-		if args.Offset > 1 {
+		if args.Offset < 0 || args.Offset > 1 {
 			item += fmt.Sprintf(":%d", args.Offset)
 			if args.Limit > 0 {
 				item += fmt.Sprintf("+%d", args.Limit)

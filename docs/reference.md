@@ -299,7 +299,9 @@ Built-in file tools follow the current filesystem scope. Reads and searches
 have output limits; truncated results include a notice. File updates are
 written atomically. See [Filesystem access](#filesystem-access) for path rules.
 
-`read` handles UTF-8 text and images. `offset` and `limit` apply only to text.
+`read` handles UTF-8 text and images. For text, `offset` selects the starting
+line and `limit` caps the number of lines. Lines start at 1. Negative offsets
+count from the end.
 Images are reduced to at most 2000 pixels on the longer side before delivery.
 
 | Tool set | Tools |

@@ -18,6 +18,7 @@ func TestDescribeToolCallUsesToolArguments(t *testing.T) {
 		want string
 	}{
 		{name: "read", tool: "read", args: `{"path":"skot/main.go","offset":201,"limit":50}`, want: "read  skot/main.go:201+50"},
+		{name: "read from end", tool: "read", args: `{"path":"build.log","offset":-50,"limit":10}`, want: "read  build.log:-50+10"},
 		{name: "read inside the workspace", tool: "read", args: `{"path":"/workspaces/skot/agent/runtime.go"}`, root: "/workspaces/skot", want: "read  agent/runtime.go"},
 		{name: "read outside the workspace", tool: "read", args: `{"path":"/tmp/review.diff"}`, root: "/workspaces/skot", want: "read  /tmp/review.diff"},
 		{name: "list", tool: "ls", args: `{"path":"skot/internal","offset":201}`, want: "list  skot/internal:201"},

@@ -87,6 +87,35 @@ func TestReadAndLSReturnBoundedStructuredText(t *testing.T) {
 	}
 }
 
+func TestReadNegativeOffsetCountsFromEnd(t *testing.T) {
+	root := t.TempDir()
+	tools, _, err := NewWorkspaceTools(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		content string
+		offset  int
+		start   int
+		limit   int
+	}{
+		{"one\ntwo\nthree\n", -1, 3, 10},
+		{"one\ntwo\nthree", -2, 2, 1},
+		{"one\r\n\r\nthree\r\n", -2, 2, 10},
+		{"one\ntwo", -50, 1, 10},
+		{"", -1, 1, 10},
+	} {
+		mustWriteFile(t, filepath.Join(root, "note.txt"), test.content)
+		read := func(offset int) string {
+			return mustRunTool(t, tools, "read", fmt.Sprintf(`{"path":"note.txt","offset":%d,"limit":%d}`, offset, test.limit))
+		}
+		// The digest, line numbers and continuation must all match the absolute read.
+		if got, want := read(test.offset), read(test.start); got != want {
+			t.Errorf("offset %d in %q returned %q, want %q", test.offset, test.content, got, want)
+		}
+	}
+}
+
 func TestWorkspaceToolsEscapeInvalidUTF8Filenames(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "invalid-\xff.txt"), []byte("needle\n"), 0o644); err != nil {
@@ -712,6 +741,68 @@ func TestEditAndWriteUseHashesAndAtomicReplacement(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(root, "new", "nested.txt"))
 	if err != nil || string(data) != "hello\n" {
 		t.Fatalf("written file = %q, error = %v", data, err)
+	}
+}
+
+func TestEditExplainsRejectedMatchesWithoutChangingFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "note.txt")
+	tools, _, err := NewWorkspaceTools(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, file, old string
+		want            []string
+		unexpected      string
+	}{
+		{
+			name: "multiple exact blocks",
+			file: "head\nfirst\nsecond\nother\nfirst\nsecond\n",
+			old:  "first\nsecond",
+			want: []string{"2 times", "lines 2, 5"},
+		},
+		{
+			name: "whitespace in a unique block",
+			file: "head\r\nif err != nil {\r\n\treturn err  \r\n}\r\n",
+			old:  "if err != nil {\n    return err\n}",
+			want: []string{"CRLF", "indentation", "1 tab", "4 spaces", "trailing whitespace", "3\t\treturn err  "},
+		},
+		{
+			name:       "ambiguous after ignoring indentation",
+			file:       "head\n\treturn err\n  return err\n",
+			old:        "    return err",
+			want:       []string{"lines 2, 3", "whitespace"},
+			unexpected: "return err",
+		},
+		{
+			name:       "spaces inside the line are significant",
+			file:       "return a + b\n",
+			old:        "return a+b",
+			want:       []string{"old_text"},
+			unexpected: "return a + b",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mustWriteFile(t, path, test.file)
+			_, err := runTool(tools, "edit", jsonArgs(t, map[string]string{
+				"path": "note.txt", "old_text": test.old, "new_text": "changed",
+			}))
+			if err == nil {
+				t.Fatal("edit accepted a non-unique or inexact match")
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("missing %q in %q", want, err)
+				}
+			}
+			if test.unexpected != "" && strings.Contains(err.Error(), test.unexpected) {
+				t.Errorf("unexpected source excerpt in %q", err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != test.file {
+				t.Fatalf("file after rejected edit = %q, error = %v", data, err)
+			}
+		})
 	}
 }
 

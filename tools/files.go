@@ -30,6 +30,7 @@ const (
 	maxReadableFileSize = 64 * 1024 * 1024
 	maxEditableFileSize = 8 * 1024 * 1024
 	maxGrepMatches      = 100
+	maxGrepPreviewBytes = 1024
 	maxGlobMatches      = 500
 	maxSearchOutput     = 256 * 1024
 )
@@ -51,12 +52,8 @@ func (workspace *workspace) read(ctx context.Context, raw string) (agent.ToolOut
 	if output, recognized, err := readImageFile(ctx, abs, display); recognized || err != nil {
 		return output, err
 	}
-	offset := args.Offset
-	if offset <= 0 {
-		offset = 1
-	}
 	limit := clampLimit(args.Limit, defaultReadLines, maxReadLines)
-	content, next, more, digest, err := readNumberedLines(ctx, abs, offset, limit)
+	content, next, more, digest, err := readNumberedLines(ctx, abs, args.Offset, limit)
 	if err != nil {
 		return agent.ToolOutput{}, err
 	}
@@ -88,7 +85,19 @@ func readNumberedLines(ctx context.Context, path string, offset, limit int) (con
 	if info.Size() > maxReadableFileSize {
 		return "", offset, false, "", fmt.Errorf("file exceeds %d-byte limit", maxReadableFileSize)
 	}
-	reader := bufio.NewReader(io.LimitReader(file, maxReadableFileSize+1))
+	readLimit := int64(maxReadableFileSize + 1)
+	if offset < 0 {
+		// Count without moving the file cursor or retaining the requested tail.
+		// Keep the same end position if a log grows between the two passes.
+		lines, size, err := countTextLines(ctx, io.NewSectionReader(file, 0, readLimit))
+		if err != nil {
+			return "", offset, false, "", err
+		}
+		offset += lines + 1
+		readLimit = size
+	}
+	offset = max(1, offset)
+	reader := bufio.NewReader(io.LimitReader(file, readLimit))
 	hash := sha256.New()
 	var output strings.Builder
 	lineNumber := 0
@@ -146,6 +155,31 @@ func readNumberedLines(ctx context.Context, path string, offset, limit int) (con
 	return output.String(), next, more, digest, nil
 }
 
+func countTextLines(ctx context.Context, reader io.Reader) (lines int, size int64, err error) {
+	var buf [32 * 1024]byte
+	last := byte('\n')
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
+		n, err := reader.Read(buf[:])
+		if n > 0 {
+			lines += bytes.Count(buf[:n], []byte{'\n'})
+			size += int64(n)
+			last = buf[n-1]
+		}
+		if err == io.EOF {
+			if last != '\n' {
+				lines++
+			}
+			return lines, size, nil
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+}
+
 func truncateNumberedLine(lineNumber int, line []byte) string {
 	prefix := fmt.Sprintf("%6d\t", lineNumber)
 	const suffix = "… [line truncated]\n"
@@ -199,7 +233,7 @@ func (workspace *workspace) grep(ctx context.Context, raw string) (agent.ToolOut
 }
 
 func (workspace *workspace) runGrep(ctx context.Context, pattern, include string, plan searchPlan) ([]string, bool, int, error) {
-	query := filesearch.SearchQuery{Path: plan.queryPath, Pattern: pattern, PreviewBytes: 300}
+	query := filesearch.SearchQuery{Path: plan.queryPath, Pattern: pattern, PreviewBytes: maxGrepPreviewBytes}
 	if strings.TrimSpace(include) != "" {
 		query.Include = include
 	}
@@ -364,20 +398,23 @@ func (workspace *workspace) edit(ctx context.Context, raw string) (agent.ToolOut
 	if err != nil {
 		return agent.ToolOutput{}, err
 	}
-	oldHash := sha256.Sum256(old)
-	count := bytes.Count(old, []byte(args.OldText))
-	if count != 1 {
-		return agent.ToolOutput{}, fmt.Errorf("old_text occurs %d times in %s; reread and provide one exact occurrence", count, display)
-	}
 	if err := ctx.Err(); err != nil {
 		return agent.ToolOutput{}, err
 	}
-	updated := bytes.Replace(old, []byte(args.OldText), []byte(args.NewText), 1)
+	needle := []byte(args.OldText)
+	if count := bytes.Count(old, needle); count != 1 {
+		return agent.ToolOutput{}, editMatchError(display, old, needle, count)
+	}
+	oldHash := sha256.Sum256(old)
+	updated := bytes.Replace(old, needle, []byte(args.NewText), 1)
 	if len(updated) > maxEditableFileSize {
 		return agent.ToolOutput{}, fmt.Errorf("edited file exceeds %d-byte limit", maxEditableFileSize)
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
+		return agent.ToolOutput{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return agent.ToolOutput{}, err
 	}
 	if err := atomicReplace(abs, updated, info.Mode().Perm(), &oldHash, false); err != nil {
